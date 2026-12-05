@@ -1,0 +1,6 @@
+{
+  "name": "AETHER BROOM",
+  "description": "3D aerial broom magic dogfight action game featuring 6DoF-inspired flight physics, floating sky islands, and arcane stone rings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

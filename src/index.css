@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    user-select: none;
+    background-color: #1c3a63;
+    color: #f8fafc;
+    font-family: "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", system-ui, -apple-system, sans-serif;
+  }
+}
+
+.hud-stroke {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 3px rgba(10, 18, 34, 0.72);
+  text-shadow: 0 2px 10px rgba(8, 15, 30, 0.75);
+}
+
+.hud-text-shadow {
+  text-shadow: 0 1px 6px rgba(8, 15, 30, 0.82);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,176 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ARENA_CONFIG,
+  DEFAULT_SETTINGS,
+  FLIGHT_CONFIG,
+  RESOURCE_CONFIG,
+} from './config/constants';
+import { GameEngine } from './engine/GameEngine';
+import type { GameSettings, HudSnapshot, QualityPreset } from './types/game';
+import { HUD } from './ui/HUD';
+import { PauseSettingsModal } from './ui/PauseSettingsModal';
+import { TitleScreen } from './ui/TitleScreen';
+
+const INITIAL_HUD: HudSnapshot = {
+  gameState: 'TITLE',
+  countdownValue: 0,
+  countdownText: '',
+  speed: 0,
+  altitude: ARENA_CONFIG.SPAWN_Y,
+  headingDeg: 0,
+  pitchDeg: 0,
+  hp: RESOURCE_CONFIG.MAX_HP,
+  maxHp: RESOURCE_CONFIG.MAX_HP,
+  mp: RESOURCE_CONFIG.MAX_MP,
+  maxMp: RESOURCE_CONFIG.MAX_MP,
+  stamina: RESOURCE_CONFIG.MAX_STAMINA,
+  maxStamina: RESOURCE_CONFIG.MAX_STAMINA,
+  isBoosting: false,
+  isRolling: false,
+  isInvulnerable: false,
+  rollCooldownRemaining: 0,
+  rollCooldownMax: FLIGHT_CONFIG.ROLL_COOLDOWN,
+  ringBoostTimer: 0,
+  ringsPassed: 0,
+  boundaryWarning: false,
+  boundaryProximity: 0,
+  pointerLocked: false,
+  speedLineIntensity: 0,
+  webglContextLost: false,
+};
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+  const [settings, setSettings] = useState<GameSettings>(DEFAULT_SETTINGS);
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+
+  useEffect(() => {
+    const mountEl = canvasMountRef.current;
+    if (!mountEl) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const autostart = params.get('autostart') === '1';
+
+    const engine = new GameEngine(
+      mountEl,
+      (snapshot) => {
+        setHud(snapshot);
+      },
+      DEFAULT_SETTINGS,
+      autostart,
+    );
+    engineRef.current = engine;
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const handleStart = useCallback(() => {
+    engineRef.current?.startFlight();
+  }, []);
+
+  const handlePause = useCallback(() => {
+    engineRef.current?.pauseGame();
+  }, []);
+
+  const handleResume = useCallback(() => {
+    engineRef.current?.resumeGame();
+  }, []);
+
+  const handleRestart = useCallback(() => {
+    engineRef.current?.startFlight();
+  }, []);
+
+  const handleReturnTitle = useCallback(() => {
+    engineRef.current?.returnToTitle();
+  }, []);
+
+  const handleRequestPointerLock = useCallback(() => {
+    engineRef.current?.requestPointerLock();
+  }, []);
+
+  const handleUpdateSettings = useCallback((partial: Partial<GameSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...partial };
+      engineRef.current?.updateSettings(partial);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateQuality = useCallback(
+    (quality: QualityPreset) => {
+      handleUpdateSettings({ quality });
+    },
+    [handleUpdateSettings],
+  );
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden bg-slate-950">
+      {/* Isolated WebGL Canvas Host (never re-mounted on HUD state changes) */}
+      <div
+        ref={canvasMountRef}
+        className="absolute inset-0 w-full h-full"
+        data-testid="webgl-host"
+      />
+
+      {/* Title Screen */}
+      {hud.gameState === 'TITLE' && (
+        <TitleScreen
+          settings={settings}
+          onStart={handleStart}
+          onUpdateQuality={handleUpdateQuality}
+        />
+      )}
+
+      {/* In-Game Flight HUD (shown during COUNTDOWN, PLAYING, and behind PAUSED) */}
+      {(hud.gameState === 'COUNTDOWN' ||
+        hud.gameState === 'PLAYING' ||
+        hud.gameState === 'PAUSED') && (
+        <HUD
+          hud={hud}
+          onPause={handlePause}
+          onRequestPointerLock={handleRequestPointerLock}
+        />
+      )}
+
+      {/* Pause & Settings Modal */}
+      {hud.gameState === 'PAUSED' && (
+        <PauseSettingsModal
+          settings={settings}
+          onResume={handleResume}
+          onRestart={handleRestart}
+          onReturnTitle={handleReturnTitle}
+          onUpdateSettings={handleUpdateSettings}
+        />
+      )}
+
+      {/* WebGL Context Lost Recovery Overlay */}
+      {hud.webglContextLost && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-6"
+          style={{ backgroundColor: 'rgba(10, 18, 34, 0.92)' }}
+          role="alert"
+        >
+          <div className="max-w-sm border border-red-400/50 p-6 text-center bg-slate-900">
+            <h2 className="text-lg font-bold text-red-300 tracking-wider uppercase">
+              WebGL Context Interrupted
+            </h2>
+            <p className="mt-2 text-sm text-slate-300">
+              グラフィックスコンテキストが一時停止しました。自動的に復帰しない場合はページを再読み込みしてください。
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-5 px-5 py-2 text-xs font-semibold tracking-wider uppercase bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer"
+            >
+              Reload Page
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
