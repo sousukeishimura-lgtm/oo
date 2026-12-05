@@ -4,11 +4,29 @@ import {
   CAMERA_CONFIG,
   DEFAULT_SETTINGS,
   LOOP_CONFIG,
+  MAGIC_CONFIG,
+  RESOURCE_CONFIG,
+  SCORE_CONFIG,
+  WAVE_DEFINITIONS,
 } from '../config/constants';
+import { EnemyManager } from '../entities/EnemyManager';
 import { PlayerController } from '../entities/PlayerController';
-import type { GameSettings, GameState, HudSnapshot } from '../types/game';
+import {
+  type ProjectileCombatEvents,
+  ProjectileSystem,
+} from '../entities/ProjectileSystem';
+import type {
+  GameSettings,
+  GameState,
+  HudSnapshot,
+  ProjectedEnemyMarker,
+  ResultSummary,
+} from '../types/game';
 import { WorldBuilder } from '../world/WorldBuilder';
+import { TargetOverlayRenderer } from '../ui/TargetOverlayRenderer';
 import { InputManager } from './InputManager';
+import { PoolManager } from './PoolManager';
+import { buildResultSummary } from './combatRules';
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -31,17 +49,23 @@ export class GameEngine {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly world: WorldBuilder;
+  private readonly pools: PoolManager;
   private readonly player: PlayerController;
+  private readonly enemies: EnemyManager;
+  private readonly projectiles: ProjectileSystem;
+  private readonly targetOverlay: TargetOverlayRenderer;
   private readonly input: InputManager;
   private readonly onHudUpdate: (snapshot: HudSnapshot) => void;
   private readonly isSoftwareGl: boolean;
 
   private settings: GameSettings;
   private state: GameState = 'TITLE';
+  private pausedFromState: GameState = 'PLAYING';
   private timeScale = 1.0;
   private hitStopTimer = 0;
   private countdownTimer = 0;
   private flyBannerTimer = 0;
+  private waveClearTimer = 0;
   private titleOrbitAngle = 0.35;
   private hudEmitAccum = 0;
   private lastTimestamp = 0;
@@ -49,6 +73,23 @@ export class GameEngine {
   private isDisposed = false;
   private hadPointerLockInPlay = false;
   private webglContextLost = false;
+
+  // Combat & Wave Session State
+  private currentWave = 1;
+  private combatScore = 0;
+  private combo = 0;
+  private comboTimer = 0;
+  private justGuardCount = 0;
+  private enemiesDefeated = 0;
+  private combatElapsedSec = 0;
+  private hitMarkerTimer = 0;
+  private justGuardBannerTimer = 0;
+  private damageFlashTimer = 0;
+  private hardLockEnemyId: number | null = null;
+  private softLockEnemyId: number | null = null;
+  private readonly projectedMarkers: ProjectedEnemyMarker[] = [];
+  private projectedMarkerCount = 0;
+  private resultSummary: ResultSummary | null = null;
 
   public constructor(
     container: HTMLElement,
@@ -99,7 +140,12 @@ export class GameEngine {
       this.isSoftwareGl,
       this.settings.quality,
     );
+    this.pools = new PoolManager(this.scene, this.settings.quality);
     this.player = new PlayerController(this.scene);
+    this.enemies = new EnemyManager(this.scene, this.pools);
+    this.enemies.setDifficulty(this.settings.difficulty);
+    this.projectiles = new ProjectileSystem(this.scene, this.pools);
+    this.targetOverlay = new TargetOverlayRenderer(this.container);
 
     this.input = new InputManager(canvas, {
       onPointerLockChange: this.handlePointerLockChange,
@@ -125,6 +171,10 @@ export class GameEngine {
 
     // Draw frame 0 immediately so initial paint never flashes a blank canvas
     this.renderer.render(this.scene, this.camera);
+    if (autostart) {
+      this.updateEnemyHudProjections();
+      this.renderTargetOverlay();
+    }
 
     this.lastTimestamp = performance.now();
     this.scheduleNextFrame();
@@ -132,32 +182,34 @@ export class GameEngine {
 
   public startFlight(): void {
     if (this.isDisposed) return;
-    this.player.resetToSpawn();
-    this.input.clearState();
-    this.hadPointerLockInPlay = false;
+    this.resetCombatSession();
     this.countdownTimer = LOOP_CONFIG.COUNTDOWN_DURATION;
     this.flyBannerTimer = 0;
-    this.timeScale = 1.0;
     this.setState('COUNTDOWN');
+    this.player.snapCameraRig(this.camera);
     this.input.requestPointerLock();
     this.renderer.domElement.focus();
   }
 
   public startPlayingImmediate(): void {
     if (this.isDisposed) return;
-    this.player.resetToSpawn();
-    this.input.clearState();
-    this.hadPointerLockInPlay = false;
+    this.resetCombatSession();
     this.countdownTimer = 0;
     this.flyBannerTimer = 0;
-    this.timeScale = 1.0;
     this.setState('PLAYING');
     this.player.snapCameraRig(this.camera);
     this.renderer.domElement.focus();
   }
 
   public pauseGame(): void {
-    if (this.state !== 'PLAYING' && this.state !== 'COUNTDOWN') return;
+    if (
+      this.state !== 'PLAYING' &&
+      this.state !== 'COUNTDOWN' &&
+      this.state !== 'WAVE_CLEAR'
+    ) {
+      return;
+    }
+    this.pausedFromState = this.state;
     this.input.clearState();
     this.input.exitPointerLock();
     this.setState('PAUSED');
@@ -167,7 +219,7 @@ export class GameEngine {
     if (this.state !== 'PAUSED') return;
     this.input.clearState();
     this.hadPointerLockInPlay = false;
-    this.setState(this.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING');
+    this.setState(this.pausedFromState);
     this.input.requestPointerLock();
     this.renderer.domElement.focus();
   }
@@ -176,10 +228,21 @@ export class GameEngine {
     this.input.clearState();
     this.input.exitPointerLock();
     this.player.resetToSpawn();
+    this.enemies.clearAll();
+    this.projectiles.clearAll();
+    this.pools.clearAll();
     this.countdownTimer = 0;
     this.flyBannerTimer = 0;
+    this.waveClearTimer = 0;
+    this.timeScale = 1.0;
     this.hadPointerLockInPlay = false;
+    this.resultSummary = null;
+    this.hardLockEnemyId = null;
+    this.softLockEnemyId = null;
+    this.projectedMarkerCount = 0;
+    this.targetOverlay.clear();
     this.setState('TITLE');
+    this.updateTitleCamera();
   }
 
   public updateSettings(partial: Partial<GameSettings>): void {
@@ -189,6 +252,10 @@ export class GameEngine {
       this.renderer.shadowMap.enabled =
         !this.isSoftwareGl && this.settings.quality === 'HIGH';
       this.world.setQuality(this.settings.quality);
+      this.pools.setQuality(this.settings.quality);
+    }
+    if (partial.difficulty) {
+      this.enemies.setDifficulty(this.settings.difficulty);
     }
   }
 
@@ -197,7 +264,11 @@ export class GameEngine {
   }
 
   public requestPointerLock(): void {
-    if (this.state === 'PLAYING' || this.state === 'COUNTDOWN') {
+    if (
+      this.state === 'PLAYING' ||
+      this.state === 'COUNTDOWN' ||
+      this.state === 'WAVE_CLEAR'
+    ) {
       this.input.requestPointerLock();
     }
   }
@@ -218,13 +289,44 @@ export class GameEngine {
 
     this.input.exitPointerLock();
     this.input.dispose();
+    this.targetOverlay.dispose();
+    this.projectiles.dispose();
+    this.enemies.dispose();
     this.player.dispose();
+    this.pools.dispose();
     this.world.dispose();
     this.renderer.dispose();
 
     if (canvas.parentElement === this.container) {
       this.container.removeChild(canvas);
     }
+  }
+
+  private resetCombatSession(): void {
+    this.player.resetToSpawn();
+    this.input.clearState();
+    this.projectiles.clearAll();
+    this.pools.clearAll();
+    this.hadPointerLockInPlay = false;
+    this.timeScale = 1.0;
+    this.hitStopTimer = 0;
+    this.waveClearTimer = 0;
+    this.currentWave = 1;
+    this.combatScore = 0;
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.justGuardCount = 0;
+    this.enemiesDefeated = 0;
+    this.combatElapsedSec = 0;
+    this.hitMarkerTimer = 0;
+    this.justGuardBannerTimer = 0;
+    this.damageFlashTimer = 0;
+    this.hardLockEnemyId = null;
+    this.softLockEnemyId = null;
+    this.resultSummary = null;
+
+    this.enemies.setDifficulty(this.settings.difficulty);
+    this.enemies.spawnWave(1, this.player.position);
   }
 
   private updateTitleCamera(): void {
@@ -246,7 +348,6 @@ export class GameEngine {
 
   private setState(next: GameState): void {
     this.state = next;
-    // Mirror to document.body.dataset.state for predictable state inspection
     if (next === 'TITLE') {
       document.body.dataset.state = 'title';
     } else if (next === 'PAUSED') {
@@ -260,7 +361,11 @@ export class GameEngine {
   }
 
   private readonly handleCanvasClick = (): void => {
-    if (this.state === 'PLAYING' || this.state === 'COUNTDOWN') {
+    if (
+      this.state === 'PLAYING' ||
+      this.state === 'COUNTDOWN' ||
+      this.state === 'WAVE_CLEAR'
+    ) {
       this.input.requestPointerLock();
       this.renderer.domElement.focus();
     }
@@ -268,12 +373,18 @@ export class GameEngine {
 
   private readonly handlePointerLockChange = (locked: boolean): void => {
     if (locked) {
-      if (this.state === 'PLAYING' || this.state === 'COUNTDOWN') {
+      if (
+        this.state === 'PLAYING' ||
+        this.state === 'COUNTDOWN' ||
+        this.state === 'WAVE_CLEAR'
+      ) {
         this.hadPointerLockInPlay = true;
       }
     } else if (
       this.hadPointerLockInPlay &&
-      (this.state === 'PLAYING' || this.state === 'COUNTDOWN')
+      (this.state === 'PLAYING' ||
+        this.state === 'COUNTDOWN' ||
+        this.state === 'WAVE_CLEAR')
     ) {
       this.hadPointerLockInPlay = false;
       this.pauseGame();
@@ -283,7 +394,11 @@ export class GameEngine {
   };
 
   private readonly handlePauseShortcut = (): void => {
-    if (this.state === 'PLAYING' || this.state === 'COUNTDOWN') {
+    if (
+      this.state === 'PLAYING' ||
+      this.state === 'COUNTDOWN' ||
+      this.state === 'WAVE_CLEAR'
+    ) {
       this.pauseGame();
     } else if (this.state === 'PAUSED') {
       this.resumeGame();
@@ -291,7 +406,12 @@ export class GameEngine {
   };
 
   private readonly handleVisibilityChange = (): void => {
-    if (document.hidden && (this.state === 'PLAYING' || this.state === 'COUNTDOWN')) {
+    if (
+      document.hidden &&
+      (this.state === 'PLAYING' ||
+        this.state === 'COUNTDOWN' ||
+        this.state === 'WAVE_CLEAR')
+    ) {
       this.pauseGame();
     }
   };
@@ -304,8 +424,10 @@ export class GameEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.applyPixelRatio();
+    this.targetOverlay.resize(width, height);
     if (!this.webglContextLost) {
       this.renderer.render(this.scene, this.camera);
+      this.renderTargetOverlay();
     }
   };
 
@@ -364,17 +486,18 @@ export class GameEngine {
     const clampedRawDt = Math.min(rawDt, LOOP_CONFIG.MAX_DT);
     const dt = clampedRawDt * this.timeScale;
 
-    // 2. Hitstop handling
+    // 2. Hitstop handling (real-time timers tick, simulation pauses)
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - clampedRawDt);
     } else {
-      this.stepSimulation(dt);
+      this.stepSimulation(dt, clampedRawDt);
     }
 
-    // 9. Render
+    // 9. Render 3D scene + synchronous 60FPS 2D target/lock-on overlay
     if (!this.webglContextLost) {
       this.renderer.render(this.scene, this.camera);
     }
+    this.renderTargetOverlay();
 
     // 10. Throttled HUD snapshot push (~25Hz)
     this.hudEmitAccum += clampedRawDt;
@@ -386,12 +509,74 @@ export class GameEngine {
     this.scheduleNextFrame();
   };
 
-  private stepSimulation(dt: number): void {
+  private readonly combatEvents: ProjectileCombatEvents = {
+    onEnemyDamaged: (enemyId, damage, stunSec) => {
+      this.hitMarkerTimer = MAGIC_CONFIG.HIT_MARKER_DURATION;
+      const result = this.enemies.applyDamage(enemyId, damage, stunSec);
+      if (!result) return;
+
+      if (stunSec > 0) {
+        this.hitStopTimer = Math.max(this.hitStopTimer, 0.05);
+        this.player.addCameraShake(0.35);
+      }
+
+      if (result.killed) {
+        this.enemiesDefeated += 1;
+        this.combo += 1;
+        this.comboTimer = SCORE_CONFIG.COMBO_WINDOW_SEC;
+        const comboMult = 1 + Math.min(this.combo - 1, 8) * 0.1;
+        this.combatScore += Math.round(result.scoreValue * comboMult);
+        this.hitStopTimer = Math.max(this.hitStopTimer, result.isBoss ? 0.08 : 0.035);
+        this.player.addCameraShake(result.isBoss ? 0.65 : 0.3);
+
+        if (this.hardLockEnemyId === enemyId) {
+          this.hardLockEnemyId = null;
+        }
+
+        // Boss defeat immediately wins Wave 4!
+        if (result.isBoss && this.state === 'PLAYING') {
+          this.triggerEndState(true);
+        }
+      }
+    },
+    onPlayerDamaged: (damage, guarded) => {
+      if (this.state !== 'PLAYING') return;
+      this.damageFlashTimer = guarded ? 0.14 : 0.32;
+      if (!guarded) {
+        this.combo = 0;
+        this.comboTimer = 0;
+      }
+      const defeated = this.player.takeDamage(damage);
+      if (defeated) {
+        this.triggerEndState(false);
+      }
+    },
+    onJustGuard: () => {
+      if (this.state !== 'PLAYING') return;
+      this.justGuardCount += 1;
+      this.justGuardBannerTimer = MAGIC_CONFIG.JUST_GUARD_BANNER_DURATION;
+      this.hitStopTimer = Math.max(this.hitStopTimer, MAGIC_CONFIG.JUST_GUARD_HITSTOP);
+      this.player.onJustGuardSuccess();
+    },
+  };
+
+  private stepSimulation(dt: number, rawDt: number): void {
     // 3. Poll input
     const inputFrame = this.input.poll();
 
+    if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - rawDt);
+    if (this.justGuardBannerTimer > 0) {
+      this.justGuardBannerTimer = Math.max(0, this.justGuardBannerTimer - rawDt);
+    }
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - rawDt);
+    }
+    if (this.comboTimer > 0) {
+      this.comboTimer = Math.max(0, this.comboTimer - dt);
+      if (this.comboTimer <= 0) this.combo = 0;
+    }
+
     if (this.state === 'TITLE') {
-      // Live world orbital flyover camera tour around the central spire & floating islands
       this.titleOrbitAngle += CAMERA_CONFIG.TITLE_ORBIT_SPEED * dt;
       this.updateTitleCamera();
       this.player.updateHover(dt);
@@ -400,14 +585,15 @@ export class GameEngine {
     }
 
     if (this.state === 'PAUSED') {
-      // Physics completely frozen while paused
       return;
     }
 
     if (this.state === 'COUNTDOWN') {
       this.countdownTimer -= dt;
       this.player.updateHover(dt, this.camera);
+      this.pools.updateVFX(dt);
       this.world.update(dt);
+      this.updateEnemyHudProjections();
       if (this.countdownTimer <= 0) {
         this.countdownTimer = 0;
         this.flyBannerTimer = LOOP_CONFIG.FLY_BANNER_DURATION;
@@ -416,20 +602,202 @@ export class GameEngine {
       return;
     }
 
-    if (this.state === 'PLAYING') {
-      if (this.flyBannerTimer > 0) {
-        this.flyBannerTimer = Math.max(0, this.flyBannerTimer - dt);
-      }
-      this.player.updatePlaying(
-        dt,
-        inputFrame,
-        this.settings,
-        this.world.getStoneRings(),
-        (ringId) => this.world.notifyRingPassed(ringId),
-        this.camera,
-      );
+    if (this.state === 'VICTORY' || this.state === 'GAME_OVER') {
+      // Dramatic 0.25x slow-motion scene continues in background behind ResultScreen
+      this.player.updateHover(dt, this.camera);
+      this.pools.updateVFX(dt);
       this.world.update(dt);
+      return;
     }
+
+    // PLAYING or WAVE_CLEAR
+    if (this.flyBannerTimer > 0) {
+      this.flyBannerTimer = Math.max(0, this.flyBannerTimer - dt);
+    }
+
+    if (this.state === 'PLAYING') {
+      this.combatElapsedSec += dt;
+    }
+
+    // Hard lock-on toggle / cycle (Tab or Middle Click)
+    if (inputFrame.hardLockPressed) {
+      this.toggleHardLock();
+    }
+
+    const activeLockEnemy =
+      this.enemies.getEnemyById(this.hardLockEnemyId) ??
+      this.enemies.getEnemyById(this.softLockEnemyId);
+
+    // 4. Player flight + 4 magic spells
+    this.player.updatePlaying(
+      dt,
+      inputFrame,
+      this.settings,
+      this.world.getStoneRings(),
+      (ringId) => this.world.notifyRingPassed(ringId),
+      this.camera,
+      activeLockEnemy,
+      this.pools,
+      {
+        onFireBolt: (origin, direction) => {
+          this.projectiles.spawnPlayerBolt(origin, direction);
+        },
+        onFireHoming: (origin, fwd, right, up, targetId) => {
+          this.projectiles.spawnPlayerHomingSalvo(origin, fwd, right, up, targetId);
+        },
+        onFireLance: (origin, direction) => {
+          const hits = this.projectiles.fireStarlightLance(
+            origin,
+            direction,
+            this.enemies.getEnemies(),
+            this.combatEvents,
+          );
+          if (hits > 0) {
+            this.hitStopTimer = Math.max(this.hitStopTimer, 0.045);
+          }
+        },
+      },
+    );
+
+    // 5. Enemy AI
+    if (this.state === 'PLAYING') {
+      this.enemies.update(dt, this.player.position, this.player.velocity, {
+        spawnEnemyProjectile: (params) => {
+          this.projectiles.spawnEnemyProjectile(params);
+        },
+        fireBossAstralCannon: (origin, direction) => {
+          this.projectiles.fireBossAstralCannon(
+            origin,
+            direction,
+            this.player.position,
+            this.player.forwardDir,
+            this.player.isInvulnerable(),
+            this.player.isBarrierActive(),
+            this.player.getBarrierElapsed(),
+            this.combatEvents,
+          );
+        },
+      });
+    }
+
+    // 6. Projectiles & CCD collision
+    this.projectiles.update(
+      dt,
+      this.player.position,
+      this.player.forwardDir,
+      this.player.isInvulnerable(),
+      this.player.isBarrierActive(),
+      this.player.getBarrierElapsed(),
+      this.enemies,
+      this.combatEvents,
+    );
+
+    // 7 & 8. VFX & World
+    this.pools.updateVFX(dt);
+    this.world.update(dt);
+
+    // Update 3D->2D enemy projections & soft-lock
+    this.updateEnemyHudProjections();
+
+    // Check Wave Clear / Victory transition
+    if (this.state === 'PLAYING' && this.enemies.getAliveCount() === 0) {
+      if (this.currentWave >= WAVE_DEFINITIONS.length) {
+        this.triggerEndState(true);
+      } else {
+        this.waveClearTimer = LOOP_CONFIG.WAVE_CLEAR_DURATION;
+        this.player.heal(RESOURCE_CONFIG.WAVE_CLEAR_HEAL);
+        this.projectiles.clearAll();
+        this.setState('WAVE_CLEAR');
+      }
+    } else if (this.state === 'WAVE_CLEAR') {
+      this.waveClearTimer -= dt;
+      if (this.waveClearTimer <= 0) {
+        this.waveClearTimer = 0;
+        this.currentWave += 1;
+        this.enemies.spawnWave(this.currentWave, this.player.position);
+        this.setState('PLAYING');
+      }
+    }
+  }
+
+  private toggleHardLock(): void {
+    if (this.hardLockEnemyId !== null) {
+      // Unlock if pressing again
+      this.hardLockEnemyId = null;
+      return;
+    }
+
+    if (this.softLockEnemyId !== null) {
+      this.hardLockEnemyId = this.softLockEnemyId;
+      return;
+    }
+
+    // Fallback: lock closest alive enemy within HARD_LOCK_MAX_DIST
+    let bestId: number | null = null;
+    let bestDist: number = MAGIC_CONFIG.HARD_LOCK_MAX_DIST;
+    const list = this.enemies.getEnemies();
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!e.active || !e.alive) continue;
+      const d = e.position.distanceTo(this.player.position);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = e.id;
+      }
+    }
+    this.hardLockEnemyId = bestId;
+  }
+
+  private updateEnemyHudProjections(): void {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    this.camera.updateMatrixWorld();
+    const res = this.enemies.projectEnemiesToHud(
+      this.camera,
+      this.player.position,
+      width,
+      height,
+      this.hardLockEnemyId,
+      this.projectedMarkers,
+    );
+    this.softLockEnemyId = res.softLockId;
+    this.hardLockEnemyId = res.validHardLockId;
+    this.projectedMarkerCount = res.count;
+  }
+
+  private renderTargetOverlay(): void {
+    if (
+      this.state === 'COUNTDOWN' ||
+      this.state === 'PLAYING' ||
+      this.state === 'WAVE_CLEAR' ||
+      this.state === 'PAUSED'
+    ) {
+      this.targetOverlay.render(this.projectedMarkers, this.projectedMarkerCount);
+    } else {
+      this.targetOverlay.clear();
+    }
+  }
+
+  private triggerEndState(victory: boolean): void {
+    this.timeScale = LOOP_CONFIG.END_SLOWMO_SCALE;
+    this.input.clearState();
+    this.input.exitPointerLock();
+    this.hadPointerLockInPlay = false;
+    this.projectiles.clearAll();
+    if (victory) {
+      // Clear any remaining escort enemies smoothly
+      this.enemies.clearAll();
+    }
+    this.resultSummary = buildResultSummary({
+      victory,
+      combatScore: this.combatScore,
+      justGuardCount: this.justGuardCount,
+      remainingHp: this.player.getHp(),
+      clearTimeSec: this.combatElapsedSec,
+      enemiesDefeated: this.enemiesDefeated,
+      wavesCleared: victory ? WAVE_DEFINITIONS.length : this.currentWave - 1,
+    });
+    this.setState(victory ? 'VICTORY' : 'GAME_OVER');
   }
 
   private emitHudSnapshot(): void {
@@ -442,10 +810,22 @@ export class GameEngine {
       countdownText = 'FLY!';
     }
 
+    const markersCopy: ProjectedEnemyMarker[] = [];
+    for (let i = 0; i < this.projectedMarkerCount; i++) {
+      markersCopy.push({ ...this.projectedMarkers[i] });
+    }
+
     this.onHudUpdate({
       gameState: this.state,
       countdownValue: countdownNumber,
       countdownText,
+      wave: this.currentWave,
+      maxWaves: WAVE_DEFINITIONS.length,
+      enemiesRemaining: this.enemies.getAliveCount(),
+      score: this.combatScore + this.justGuardCount * SCORE_CONFIG.JUST_GUARD_BONUS,
+      combo: this.combo,
+      justGuardCount: this.justGuardCount,
+      waveClearTimer: this.waveClearTimer,
       speed: t.speed,
       altitude: t.altitude,
       headingDeg: t.headingDeg,
@@ -468,6 +848,24 @@ export class GameEngine {
       pointerLocked: this.input.getPointerLocked(),
       speedLineIntensity: t.speedLineIntensity,
       webglContextLost: this.webglContextLost,
+      boltCooldown: t.boltCooldown,
+      homingCooldown: t.homingCooldown,
+      homingCooldownMax: MAGIC_CONFIG.HOMING_COOLDOWN,
+      lanceCooldown: t.lanceCooldown,
+      lanceCooldownMax: MAGIC_CONFIG.LANCE_COOLDOWN,
+      lanceChargeProgress: t.lanceChargeProgress,
+      barrierActive: t.barrierActive,
+      barrierCooldown: t.barrierCooldown,
+      barrierJustGuardWindow: t.barrierJustGuardWindow,
+      hitMarkerTimer: this.hitMarkerTimer,
+      justGuardBannerTimer: this.justGuardBannerTimer,
+      damageFlashTimer: this.damageFlashTimer,
+      reticleSpread: t.reticleSpread,
+      hardLockEnemyId: this.hardLockEnemyId,
+      softLockEnemyId: this.softLockEnemyId,
+      enemyMarkers: markersCopy,
+      bossInfo: this.enemies.getBossHudInfo(),
+      resultSummary: this.resultSummary,
     });
   }
 }

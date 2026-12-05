@@ -3,18 +3,33 @@ import {
   ARENA_CONFIG,
   DEFAULT_SETTINGS,
   FLIGHT_CONFIG,
+  MAGIC_CONFIG,
   RESOURCE_CONFIG,
+  WAVE_DEFINITIONS,
 } from './config/constants';
 import { GameEngine } from './engine/GameEngine';
-import type { GameSettings, HudSnapshot, QualityPreset } from './types/game';
+import type {
+  DifficultyLevel,
+  GameSettings,
+  HudSnapshot,
+  QualityPreset,
+} from './types/game';
 import { HUD } from './ui/HUD';
 import { PauseSettingsModal } from './ui/PauseSettingsModal';
+import { ResultScreen } from './ui/ResultScreen';
 import { TitleScreen } from './ui/TitleScreen';
 
 const INITIAL_HUD: HudSnapshot = {
   gameState: 'TITLE',
   countdownValue: 0,
   countdownText: '',
+  wave: 1,
+  maxWaves: WAVE_DEFINITIONS.length,
+  enemiesRemaining: 0,
+  score: 0,
+  combo: 0,
+  justGuardCount: 0,
+  waveClearTimer: 0,
   speed: 0,
   altitude: ARENA_CONFIG.SPAWN_Y,
   headingDeg: 0,
@@ -37,6 +52,24 @@ const INITIAL_HUD: HudSnapshot = {
   pointerLocked: false,
   speedLineIntensity: 0,
   webglContextLost: false,
+  boltCooldown: 0,
+  homingCooldown: 0,
+  homingCooldownMax: MAGIC_CONFIG.HOMING_COOLDOWN,
+  lanceCooldown: 0,
+  lanceCooldownMax: MAGIC_CONFIG.LANCE_COOLDOWN,
+  lanceChargeProgress: 0,
+  barrierActive: false,
+  barrierCooldown: 0,
+  barrierJustGuardWindow: false,
+  hitMarkerTimer: 0,
+  justGuardBannerTimer: 0,
+  damageFlashTimer: 0,
+  reticleSpread: 0,
+  hardLockEnemyId: null,
+  softLockEnemyId: null,
+  enemyMarkers: [],
+  bossInfo: null,
+  resultSummary: null,
 };
 
 export default function App() {
@@ -107,6 +140,13 @@ export default function App() {
     [handleUpdateSettings],
   );
 
+  const handleUpdateDifficulty = useCallback(
+    (difficulty: DifficultyLevel) => {
+      handleUpdateSettings({ difficulty });
+    },
+    [handleUpdateSettings],
+  );
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-slate-950">
       {/* Isolated WebGL Canvas Host (never re-mounted on HUD state changes) */}
@@ -122,12 +162,14 @@ export default function App() {
           settings={settings}
           onStart={handleStart}
           onUpdateQuality={handleUpdateQuality}
+          onUpdateDifficulty={handleUpdateDifficulty}
         />
       )}
 
-      {/* In-Game Flight HUD (shown during COUNTDOWN, PLAYING, and behind PAUSED) */}
+      {/* In-Game Combat HUD (shown during COUNTDOWN, PLAYING, WAVE_CLEAR, and behind PAUSED) */}
       {(hud.gameState === 'COUNTDOWN' ||
         hud.gameState === 'PLAYING' ||
+        hud.gameState === 'WAVE_CLEAR' ||
         hud.gameState === 'PAUSED') && (
         <HUD
           hud={hud}
@@ -146,6 +188,16 @@ export default function App() {
           onUpdateSettings={handleUpdateSettings}
         />
       )}
+
+      {/* Victory / Game Over Result Screen */}
+      {(hud.gameState === 'VICTORY' || hud.gameState === 'GAME_OVER') &&
+        hud.resultSummary && (
+          <ResultScreen
+            summary={hud.resultSummary}
+            onRetry={handleRestart}
+            onReturnTitle={handleReturnTitle}
+          />
+        )}
 
       {/* WebGL Context Lost Recovery Overlay */}
       {hud.webglContextLost && (

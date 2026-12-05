@@ -4,6 +4,7 @@ import { ARENA_CONFIG, CAMERA_CONFIG, FLIGHT_CONFIG } from '../config/constants'
 import {
   applyArenaBoundary,
   clampPitch,
+  computeBarrelRollComponents,
   computeSpeedLineIntensity,
   computeTargetBankAngle,
   computeTargetFov,
@@ -37,6 +38,16 @@ test('computeTargetBankAngle stays within +-38 degrees', () => {
   assert.ok(Math.abs(bankRight) <= FLIGHT_CONFIG.MAX_BANK_RAD + 1e-6);
   assert.ok(Math.abs(bankLeft) <= FLIGHT_CONFIG.MAX_BANK_RAD + 1e-6);
   assert.ok(bankRight < 0 && bankLeft > 0);
+});
+
+test('computeBarrelRollComponents preserves forward speed while applying lateral roll dodge', () => {
+  const start = computeBarrelRollComponents(68, 1, 1);
+  assert.equal(start.forwardSpeed, 68);
+  assert.equal(start.lateralSpeed, FLIGHT_CONFIG.ROLL_SPEED);
+
+  const end = computeBarrelRollComponents(68, -1, 0);
+  assert.equal(end.forwardSpeed, 68);
+  assert.ok(end.lateralSpeed < -FLIGHT_CONFIG.ROLL_SPEED * 0.5);
 });
 
 test('applyArenaBoundary warns within 30m and smoothly pushes player back inside bounds', () => {

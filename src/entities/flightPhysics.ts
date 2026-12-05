@@ -30,6 +30,22 @@ export function computeTargetBankAngle(mouseTurnRate: number, strafeInput: numbe
 }
 
 /**
+ * Computes preserved forward speed and instantaneous lateral dodge speed during a barrel roll.
+ * Ensures Q/E barrel roll never brakes forward flight momentum.
+ */
+export function computeBarrelRollComponents(
+  preservedForwardSpeed: number,
+  rollDirection: number,
+  rollRatio: number,
+): { forwardSpeed: number; lateralSpeed: number } {
+  const clampedRatio = clamp(rollRatio, 0, 1);
+  return {
+    forwardSpeed: Math.max(0, preservedForwardSpeed),
+    lateralSpeed: rollDirection * FLIGHT_CONFIG.ROLL_SPEED * (0.55 + 0.45 * clampedRatio),
+  };
+}
+
+/**
  * Enforces cylindrical horizontal bounds (center 0,180,0, radius 450m)
  * and vertical altitude bounds (y in [25, 360]), smoothly pushing back when crossing limits.
  */

@@ -619,6 +619,339 @@ export function createPlayerWitchModel(): PlayerModelRig {
   };
 }
 
+export interface BarrierRig {
+  group: THREE.Group;
+  shellMesh: THREE.Mesh;
+  shellMaterial: THREE.MeshBasicMaterial;
+  sealMesh: THREE.Mesh;
+  sealMaterial: THREE.MeshBasicMaterial;
+}
+
+export function createAegisBarrierRig(radius: number): BarrierRig {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  const shellGeo = new THREE.IcosahedronGeometry(radius, 2);
+  const shellMaterial = new THREE.MeshBasicMaterial({
+    color: WORLD_COLORS.BARRIER_COLOR,
+    transparent: true,
+    opacity: 0.24,
+    wireframe: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const shellMesh = new THREE.Mesh(shellGeo, shellMaterial);
+  group.add(shellMesh);
+
+  // Front arcane seal plate facing forward (-Z)
+  const sealTex = createMagicCircleTexture('#38e4ff', '#fef08a');
+  const sealGeo = new THREE.PlaneGeometry(radius * 2.1, radius * 2.1);
+  const sealMaterial = new THREE.MeshBasicMaterial({
+    map: sealTex,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const sealMesh = new THREE.Mesh(sealGeo, sealMaterial);
+  sealMesh.position.set(0, 0, -radius * 0.85);
+  group.add(sealMesh);
+
+  return { group, shellMesh, shellMaterial, sealMesh, sealMaterial };
+}
+
+export interface EnemyModelRig {
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  accentRings: THREE.Object3D[];
+  telegraphCircle: THREE.Mesh;
+  telegraphMaterial: THREE.MeshBasicMaterial;
+  hitFlashMaterials: THREE.MeshStandardMaterial[];
+  baseEmissiveColors: number[];
+  phase2Aura: THREE.Mesh | null;
+}
+
+/**
+ * Builds distinct composite 3D procedural silhouettes for Scout Witch, Sniper Mage, and Arc Witch Boss.
+ * Forward faces -Z.
+ */
+export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyModelRig {
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const accentRings: THREE.Object3D[] = [];
+  const hitFlashMaterials: THREE.MeshStandardMaterial[] = [];
+  const baseEmissiveColors: number[] = [];
+  let phase2Aura: THREE.Mesh | null = null;
+
+  const registerMat = (mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial => {
+    hitFlashMaterials.push(mat);
+    baseEmissiveColors.push(mat.emissive.getHex());
+    return mat;
+  };
+
+  if (archetype === 'SCOUT') {
+    const robeMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.SCOUT_ROBE,
+        roughness: 0.72,
+        metalness: 0.1,
+      }),
+    );
+    const darkMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x1e1b2e,
+        roughness: 0.65,
+        metalness: 0.18,
+      }),
+    );
+    const glowMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.SCOUT_ACCENT,
+        emissive: new THREE.Color(WORLD_COLORS.SCOUT_ACCENT),
+        emissiveIntensity: 1.5,
+        roughness: 0.2,
+        metalness: 0.3,
+      }),
+    );
+
+    // Broom shaft
+    const shaftGeo = new THREE.CylinderGeometry(0.08, 0.1, 4.2, 10);
+    shaftGeo.rotateX(Math.PI / 2);
+    const shaft = new THREE.Mesh(shaftGeo, darkMat);
+    shaft.position.set(0, -0.35, 0.2);
+    bodyGroup.add(shaft);
+
+    // Fiery crystal thruster bristles
+    const tailGeo = new THREE.ConeGeometry(0.45, 1.5, 10);
+    tailGeo.rotateX(Math.PI / 2);
+    const tail = new THREE.Mesh(tailGeo, glowMat);
+    tail.position.set(0, -0.35, 2.2);
+    bodyGroup.add(tail);
+
+    // Swept crimson wings on broom
+    const finGeo = new THREE.BoxGeometry(2.1, 0.08, 0.55);
+    const fin = new THREE.Mesh(finGeo, robeMat);
+    fin.position.set(0, -0.3, -0.6);
+    bodyGroup.add(fin);
+
+    // Witch torso & cloak
+    const torso = new THREE.Mesh(new THREE.ConeGeometry(0.75, 1.85, 10), robeMat);
+    torso.position.set(0, 0.5, 0);
+    bodyGroup.add(torso);
+
+    // Head + Pointed crimson hat
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 8), darkMat);
+    head.position.set(0, 1.5, -0.1);
+    bodyGroup.add(head);
+
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.0, 0.07, 14), robeMat);
+    brim.position.set(0, 1.72, -0.1);
+    bodyGroup.add(brim);
+
+    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.46, 1.2, 12), robeMat);
+    hat.position.set(0, 2.3, 0.02);
+    hat.rotation.x = -0.22;
+    bodyGroup.add(hat);
+
+    // Orbiting ember halo
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.06, 8, 20), glowMat);
+    ring.position.set(0, 0.5, 0.9);
+    bodyGroup.add(ring);
+    accentRings.push(ring);
+  } else if (archetype === 'SNIPER') {
+    const robeMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.SNIPER_ROBE,
+        roughness: 0.65,
+        metalness: 0.16,
+      }),
+    );
+    const goldMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd4af37,
+        roughness: 0.25,
+        metalness: 0.85,
+      }),
+    );
+    const crimsonMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.SNIPER_ACCENT,
+        emissive: new THREE.Color(WORLD_COLORS.SNIPER_ACCENT),
+        emissiveIntensity: 1.7,
+        roughness: 0.15,
+        metalness: 0.25,
+      }),
+    );
+
+    // Levitating arcane disc platform
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.25, 0.35, 8), goldMat);
+    disc.position.set(0, -1.25, 0);
+    bodyGroup.add(disc);
+
+    // Tall hooded sniper robe
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.95, 2.4, 10), robeMat);
+    body.position.set(0, 0.1, 0);
+    bodyGroup.add(body);
+
+    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.62, 1.15, 10), robeMat);
+    hood.position.set(0, 1.65, 0);
+    bodyGroup.add(hood);
+
+    // Long forward sniper lance-staff
+    const rifleGeo = new THREE.CylinderGeometry(0.08, 0.11, 5.2, 8);
+    rifleGeo.rotateX(Math.PI / 2);
+    const rifle = new THREE.Mesh(rifleGeo, goldMat);
+    rifle.position.set(0.65, 0.45, -1.6);
+    bodyGroup.add(rifle);
+
+    // Rotating ruby scope rings along barrel
+    const scopeRing1 = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.055, 8, 18), crimsonMat);
+    scopeRing1.position.set(0.65, 0.45, -3.2);
+    bodyGroup.add(scopeRing1);
+    accentRings.push(scopeRing1);
+
+    const scopeRing2 = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.07, 8, 24), crimsonMat);
+    scopeRing2.position.set(0, 0.3, 0.85);
+    bodyGroup.add(scopeRing2);
+    accentRings.push(scopeRing2);
+  } else {
+    // BOSS: Arc Witch (Grand Sovereign Witch)
+    const robeMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.BOSS_ROBE,
+        roughness: 0.58,
+        metalness: 0.22,
+      }),
+    );
+    const goldMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.BOSS_GOLD,
+        roughness: 0.22,
+        metalness: 0.9,
+      }),
+    );
+    const auraMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.BOSS_AURA,
+        emissive: new THREE.Color(0xa855f7),
+        emissiveIntensity: 1.8,
+        roughness: 0.15,
+        metalness: 0.3,
+      }),
+    );
+
+    // Regal gown & mantle
+    const gown = new THREE.Mesh(new THREE.ConeGeometry(1.75, 4.2, 12), robeMat);
+    gown.position.set(0, -0.35, 0);
+    bodyGroup.add(gown);
+
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.2, 8, 18), goldMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.set(0, 1.35, 0);
+    bodyGroup.add(collar);
+
+    // Grand crowned witch hat
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 2.05, 0.14, 20), robeMat);
+    brim.position.set(0, 2.35, 0);
+    bodyGroup.add(brim);
+
+    const crownBand = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.88, 0.34, 16), goldMat);
+    crownBand.position.set(0, 2.55, 0);
+    bodyGroup.add(crownBand);
+
+    const hatSpire = new THREE.Mesh(new THREE.ConeGeometry(0.85, 2.35, 16), robeMat);
+    hatSpire.position.set(0, 3.85, 0.18);
+    hatSpire.rotation.x = -0.18;
+    bodyGroup.add(hatSpire);
+
+    // Crystalline arcane twin wings
+    const wingGeo = new THREE.OctahedronGeometry(1.0, 0);
+    wingGeo.scale(2.6, 0.55, 0.28);
+    const leftWing = new THREE.Mesh(wingGeo, auraMat);
+    leftWing.position.set(-2.5, 1.2, 0.8);
+    leftWing.rotation.z = 0.32;
+    bodyGroup.add(leftWing);
+
+    const rightWing = new THREE.Mesh(wingGeo, auraMat);
+    rightWing.position.set(2.5, 1.2, 0.8);
+    rightWing.rotation.z = -0.32;
+    bodyGroup.add(rightWing);
+
+    // Grand Star Scepter
+    const staffGeo = new THREE.CylinderGeometry(0.11, 0.14, 6.2, 10);
+    const staff = new THREE.Mesh(staffGeo, goldMat);
+    staff.position.set(1.5, 0.8, -1.0);
+    staff.rotation.x = 0.45;
+    bodyGroup.add(staff);
+
+    const staffGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.62, 0), auraMat);
+    staffGem.position.set(1.5, 3.6, -2.3);
+    bodyGroup.add(staffGem);
+
+    // 3 Counter-rotating dorsal arcane halo rings
+    const ringRadii = [2.6, 3.4, 4.1];
+    for (let i = 0; i < ringRadii.length; i++) {
+      const rMesh = new THREE.Mesh(
+        new THREE.TorusGeometry(ringRadii[i], 0.1, 8, 28),
+        i === 1 ? auraMat : goldMat,
+      );
+      rMesh.position.set(0, 0.9, 1.3 + i * 0.2);
+      bodyGroup.add(rMesh);
+      accentRings.push(rMesh);
+    }
+
+    // Phase 2 awakened crimson-violet aura dome (toggled when HP <= 50%)
+    const auraDomeGeo = new THREE.IcosahedronGeometry(4.4, 1);
+    const auraDomeMat = new THREE.MeshBasicMaterial({
+      color: 0xe879f9,
+      transparent: true,
+      opacity: 0.24,
+      wireframe: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    phase2Aura = new THREE.Mesh(auraDomeGeo, auraDomeMat);
+    phase2Aura.position.set(0, 0.6, 0);
+    phase2Aura.visible = false;
+    bodyGroup.add(phase2Aura);
+  }
+
+  // Forward Attack Telegraph Magic Circle (hidden until TELEGRAPH state)
+  const circlePrimary =
+    archetype === 'BOSS' ? '#e879f9' : archetype === 'SNIPER' ? '#f43f5e' : '#fb923c';
+  const circleTex = createMagicCircleTexture(circlePrimary, '#fef08a');
+  const telegraphMaterial = new THREE.MeshBasicMaterial({
+    map: circleTex,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const circleSize = archetype === 'BOSS' ? 9.5 : 4.2;
+  const telegraphCircle = new THREE.Mesh(
+    new THREE.PlaneGeometry(circleSize, circleSize),
+    telegraphMaterial,
+  );
+  telegraphCircle.position.set(0, 0.4, archetype === 'BOSS' ? -4.8 : -3.0);
+  telegraphCircle.visible = false;
+  root.add(telegraphCircle);
+
+  return {
+    root,
+    bodyGroup,
+    accentRings,
+    telegraphCircle,
+    telegraphMaterial,
+    hitFlashMaterials,
+    baseEmissiveColors,
+    phase2Aura,
+  };
+}
+
 /**
  * Recursively disposes all geometries, materials, and attached textures inside an Object3D tree.
  */

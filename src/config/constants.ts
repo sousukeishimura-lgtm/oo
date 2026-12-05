@@ -1,4 +1,4 @@
-import type { FloatingIslandSpec, GameSettings } from '../types/game';
+import type { EnemyArchetype, FloatingIslandSpec, GameSettings } from '../types/game';
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -7,6 +7,8 @@ export const LOOP_CONFIG = {
   HUD_EMIT_INTERVAL: 0.04, // 25 Hz (within 20-30 Hz spec)
   COUNTDOWN_DURATION: 3.0,
   FLY_BANNER_DURATION: 0.65,
+  WAVE_CLEAR_DURATION: 3.0,
+  END_SLOWMO_SCALE: 0.25,
   SOFTWARE_GL_PAUSE_MS: 80,
 } as const;
 
@@ -32,7 +34,7 @@ export const FLIGHT_CONFIG = {
   BANK_DAMP_LAMBDA: 10,
   MOUSE_SENSITIVITY_BASE: 0.0022,
   SPEED_LINE_THRESHOLD: 55,
-  PLAYER_COLLISION_RADIUS: 1.4,
+  PLAYER_COLLISION_RADIUS: 1.6,
 } as const;
 
 export const CAMERA_CONFIG = {
@@ -64,6 +66,188 @@ export const RESOURCE_CONFIG = {
   STAMINA_REGEN_RATE: 28,
 } as const;
 
+export const MAGIC_CONFIG = {
+  // Magic 1: Magic Bolt
+  BOLT_MP_COST: 4,
+  BOLT_COOLDOWN: 0.14,
+  BOLT_SPEED: 175,
+  BOLT_RANGE: 280,
+  BOLT_DAMAGE: 12,
+  BOLT_RADIUS: 0.45,
+  BOLT_SOFT_LOCK_MAX_ANGLE_RAD: 6 * DEG_TO_RAD,
+
+  // Magic 2: Homing Missiles
+  HOMING_MP_COST: 24,
+  HOMING_COOLDOWN: 3.5,
+  HOMING_SPEED: 95,
+  HOMING_RANGE: 320,
+  HOMING_DAMAGE: 16,
+  HOMING_COUNT: 4,
+  HOMING_TURN_RATE: 4.2, // rad/s
+  HOMING_RADIUS: 0.55,
+  HOMING_SPREAD_DELAY: 0.16,
+
+  // Magic 3: Starlight Lance
+  LANCE_MP_COST: 38,
+  LANCE_COOLDOWN: 6.0,
+  LANCE_CHARGE_TIME: 0.55,
+  LANCE_RANGE: 350,
+  LANCE_DAMAGE: 55,
+  LANCE_RADIUS: 1.8,
+  LANCE_BEAM_DURATION: 0.38,
+
+  // Magic 4: Aegis Barrier
+  BARRIER_ACTIVATE_MP_COST: 8,
+  BARRIER_DRAIN_MP_PER_SEC: 14,
+  BARRIER_COOLDOWN: 0.5,
+  BARRIER_RADIUS: 3.2,
+  BARRIER_DAMAGE_REDUCTION: 0.8, // 80% cut
+  BARRIER_JUST_GUARD_WINDOW: 0.22,
+  BARRIER_REFLECT_DAMAGE: 30,
+  BARRIER_BOSS_SPEAR_REFLECT_DAMAGE: 70,
+  BARRIER_BOSS_SPEAR_STUN_SEC: 1.5,
+  BARRIER_REFLECT_SPEED: 210,
+  JUST_GUARD_HITSTOP: 0.08,
+
+  // Lock-on
+  SOFT_LOCK_RADIUS_PX: 120,
+  SOFT_LOCK_MAX_DIST: 280,
+  HARD_LOCK_MAX_DIST: 440,
+  HIT_MARKER_DURATION: 0.12,
+  JUST_GUARD_BANNER_DURATION: 0.9,
+} as const;
+
+export const POOL_LIMITS = {
+  PLAYER_BOLTS: 120,
+  ENEMY_PROJECTILES: 150,
+  HOMING_PROJECTILES: 32,
+  PARTICLES: 400,
+  MAGIC_CIRCLES: 30,
+  BEAMS: 8,
+  WARNING_LASERS: 12,
+} as const;
+
+export interface EnemyArchetypeConfig {
+  archetype: EnemyArchetype;
+  maxHp: number;
+  speed: number;
+  hitRadius: number;
+  minRange: number;
+  maxRange: number;
+  telegraphDuration: number;
+  attackCooldown: number;
+  projectileSpeed: number;
+  projectileDamage: number;
+  projectileRadius: number;
+  scoreValue: number;
+}
+
+export const ENEMY_CONFIGS: Record<EnemyArchetype, EnemyArchetypeConfig> = {
+  SCOUT: {
+    archetype: 'SCOUT',
+    maxHp: 55,
+    speed: 32,
+    hitRadius: 2.4,
+    minRange: 60,
+    maxRange: 110,
+    telegraphDuration: 0.72,
+    attackCooldown: 2.4,
+    projectileSpeed: 85,
+    projectileDamage: 10,
+    projectileRadius: 0.55,
+    scoreValue: 500,
+  },
+  SNIPER: {
+    archetype: 'SNIPER',
+    maxHp: 85,
+    speed: 22,
+    hitRadius: 2.6,
+    minRange: 140,
+    maxRange: 220,
+    telegraphDuration: 1.1,
+    attackCooldown: 3.6,
+    projectileSpeed: 180,
+    projectileDamage: 22,
+    projectileRadius: 0.5,
+    scoreValue: 800,
+  },
+  BOSS: {
+    archetype: 'BOSS',
+    maxHp: 420,
+    speed: 40,
+    hitRadius: 3.8,
+    minRange: 85,
+    maxRange: 160,
+    telegraphDuration: 1.0,
+    attackCooldown: 3.2,
+    projectileSpeed: 72,
+    projectileDamage: 16,
+    projectileRadius: 0.95,
+    scoreValue: 3000,
+  },
+};
+
+export const BOSS_ATTACK_CONFIG = {
+  PHASE2_HP_RATIO: 0.5,
+  PHASE2_COOLDOWN_MULT: 0.72,
+  RING_COUNT_P1: 8,
+  RING_COUNT_P2: 12,
+  RING_ORB_SPEED: 64,
+  RING_ORB_DAMAGE: 14,
+  RING_ORB_RADIUS: 1.15,
+  SPEAR_COUNT: 3,
+  SPEAR_SPEED: 78,
+  SPEAR_DAMAGE: 18,
+  SPEAR_TURN_RATE: 2.4,
+  SPEAR_RADIUS: 0.75,
+  CANNON_TELEGRAPH: 1.3,
+  CANNON_DAMAGE: 28,
+  CANNON_RADIUS: 3.2,
+  CANNON_RANGE: 380,
+  CANNON_DURATION: 0.65,
+} as const;
+
+export interface WaveDefinition {
+  wave: number;
+  spawns: readonly { archetype: EnemyArchetype; count: number }[];
+}
+
+export const WAVE_DEFINITIONS: readonly WaveDefinition[] = [
+  { wave: 1, spawns: [{ archetype: 'SCOUT', count: 3 }] },
+  {
+    wave: 2,
+    spawns: [
+      { archetype: 'SCOUT', count: 3 },
+      { archetype: 'SNIPER', count: 2 },
+    ],
+  },
+  {
+    wave: 3,
+    spawns: [
+      { archetype: 'SCOUT', count: 4 },
+      { archetype: 'SNIPER', count: 3 },
+    ],
+  },
+  {
+    wave: 4,
+    spawns: [
+      { archetype: 'BOSS', count: 1 },
+      { archetype: 'SCOUT', count: 2 },
+    ],
+  },
+] as const;
+
+export const SCORE_CONFIG = {
+  JUST_GUARD_BONUS: 400,
+  REMAINING_HP_MULT: 20,
+  TIME_PAR_SEC: 240,
+  TIME_BONUS_PER_SEC: 18,
+  COMBO_WINDOW_SEC: 6.0,
+  RANK_S: 12000,
+  RANK_A: 9000,
+  RANK_B: 6000,
+} as const;
+
 export const ARENA_CONFIG = {
   CENTER_X: 0,
   CENTER_Y: 180,
@@ -83,7 +267,7 @@ export const ARENA_CONFIG = {
   SPAWN_X: 0,
   SPAWN_Y: 185,
   SPAWN_Z: 215,
-  SPAWN_YAW: 0, // Faces -Z directly toward central tower and starter ring
+  SPAWN_YAW: 0,
   SPAWN_PITCH: -0.04,
 } as const;
 
@@ -121,12 +305,25 @@ export const WORLD_COLORS = {
   WITCH_HAT: 0x1c213a,
   WITCH_TRIM: 0xeab308,
   STAFF_ORB: 0x67e8f9,
+  // Combat VFX & Enemy palettes
+  PLAYER_BOLT: 0x38e4ff,
+  PLAYER_HOMING: 0xfbbf24,
+  PLAYER_LANCE: 0x7dd3fc,
+  BARRIER_COLOR: 0x38bdf8,
+  BARRIER_JUST_GUARD: 0xfef08a,
+  SCOUT_ROBE: 0x7f1d1d,
+  SCOUT_ACCENT: 0xf97316,
+  SNIPER_ROBE: 0x312e81,
+  SNIPER_ACCENT: 0xf43f5e,
+  BOSS_ROBE: 0x3b0764,
+  BOSS_GOLD: 0xf59e0b,
+  BOSS_AURA: 0xc084fc,
+  ENEMY_BOLT: 0xf97316,
+  ENEMY_SNIPE: 0xf43f5e,
+  BOSS_ORB: 0xc026d3,
+  BOSS_SPEAR: 0xe879f9,
 } as const;
 
-/**
- * Deterministic layout of 14 floating islands surrounding the central ancient arcane tower.
- * Keeps the central spawn corridor (x ~ 0, z ~ 140..230, y ~ 170..200) completely clear.
- */
 export const FLOATING_ISLANDS: readonly FloatingIslandSpec[] = [
   { id: 0, x: -95, y: 168, z: 120, radius: 24, height: 42, bobAmplitude: 1.8, bobSpeed: 0.55, bobPhase: 0.0, hasCrystal: true, crystalColor: 0x38bdf8 },
   { id: 1, x: 105, y: 196, z: 105, radius: 28, height: 50, bobAmplitude: 1.4, bobSpeed: 0.42, bobPhase: 1.1, hasCrystal: true, crystalColor: 0x5eead4 },
@@ -153,10 +350,6 @@ export interface StoneRingSpec {
   pitch: number;
 }
 
-/**
- * 6 monumental floating stone arcane rings (35m diameter).
- * Ring 0 sits directly ahead of the player spawn vista so the player can fly right through it.
- */
 export const STONE_RING_SPECS: readonly StoneRingSpec[] = [
   { id: 0, x: 0, y: 184, z: 122, yaw: 0, pitch: 0 },
   { id: 1, x: -128, y: 212, z: 32, yaw: 0.62, pitch: -0.1 },

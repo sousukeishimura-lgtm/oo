@@ -3,6 +3,7 @@ import {
   ARENA_CONFIG,
   CAMERA_CONFIG,
   FLIGHT_CONFIG,
+  MAGIC_CONFIG,
   RESOURCE_CONFIG,
   WORLD_COLORS,
 } from '../config/constants';
@@ -12,26 +13,35 @@ import {
   _tmpVec2,
   _tmpVec3,
   _tmpVec4,
+  _tmpVec5,
   WORLD_UP,
   checkRingPlaneCrossing,
   clamp,
+  computeLeadPosition,
   expDamp,
   expDampFactor,
+  safeNormalize,
   yawToHeadingDeg,
 } from '../engine/MathUtils';
+import type { PoolManager } from '../engine/PoolManager';
 import type {
   GameSettings,
   PlayerInputFrame,
   StoneRingData,
 } from '../types/game';
 import {
+  type BarrierRig,
   type PlayerModelRig,
+  createAegisBarrierRig,
+  createMagicCircleTexture,
   createPlayerWitchModel,
   disposeObjectHierarchy,
 } from '../world/ProceduralModels';
+import type { EnemyEntity } from './EnemyManager';
 import {
   applyArenaBoundary,
   clampPitch,
+  computeBarrelRollComponents,
   computeSpeedLineIntensity,
   computeTargetBankAngle,
   computeTargetFov,
@@ -59,22 +69,47 @@ export interface PlayerTelemetry {
   boundaryWarning: boolean;
   boundaryProximity: number;
   speedLineIntensity: number;
+  boltCooldown: number;
+  homingCooldown: number;
+  lanceCooldown: number;
+  lanceChargeProgress: number;
+  barrierActive: boolean;
+  barrierCooldown: number;
+  barrierJustGuardWindow: boolean;
+  reticleSpread: number;
+}
+
+export interface PlayerSpellCallbacks {
+  onFireBolt: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  onFireHoming: (
+    origin: THREE.Vector3,
+    forward: THREE.Vector3,
+    right: THREE.Vector3,
+    up: THREE.Vector3,
+    targetEnemyId: number | null,
+  ) => void;
+  onFireLance: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
 }
 
 export class PlayerController {
   private readonly scene: THREE.Scene;
   private readonly rig: PlayerModelRig;
+  private readonly barrierRig: BarrierRig;
+  private readonly lanceChargeMesh: THREE.Mesh;
+  private readonly lanceChargeMat: THREE.MeshBasicMaterial;
 
   // Spatial state (pre-allocated, zero GC)
   public readonly position = new THREE.Vector3();
   private readonly prevPosition = new THREE.Vector3();
   public readonly velocity = new THREE.Vector3();
   private readonly orientation = new THREE.Quaternion();
-  private readonly forwardDir = new THREE.Vector3(0, 0, -1);
-  private readonly rightDir = new THREE.Vector3(1, 0, 0);
-  private readonly upDir = new THREE.Vector3(0, 1, 0);
+  public readonly forwardDir = new THREE.Vector3(0, 0, -1);
+  public readonly rightDir = new THREE.Vector3(1, 0, 0);
+  public readonly upDir = new THREE.Vector3(0, 1, 0);
   private readonly targetVelocity = new THREE.Vector3();
   private readonly rollVelocity = new THREE.Vector3();
+  private readonly muzzlePos = new THREE.Vector3();
+  private readonly aimDir = new THREE.Vector3(0, 0, -1);
 
   // Camera follow state
   private readonly cameraPos = new THREE.Vector3();
@@ -92,12 +127,23 @@ export class PlayerController {
 
   // Roll & boost state
   private rollTimer = 0;
-  private rollDirection = 0; // -1 left, +1 right
+  private rollDirection = 0;
+  private rollForwardSpeed = 0;
   private rollCooldown = 0;
   private iFrameTimer = 0;
   private isBoosting = false;
   private ringBoostTimer = 0;
   private ringsPassed = 0;
+
+  // Spell cooldowns & barrier state
+  private boltCooldown = 0;
+  private homingCooldown = 0;
+  private lanceCooldown = 0;
+  private lanceChargeTimer = 0;
+  private barrierActive = false;
+  private barrierElapsed = 0;
+  private barrierCooldown = 0;
+  private reticleSpread = 0;
 
   // Resources
   private hp: number = RESOURCE_CONFIG.MAX_HP;
@@ -132,12 +178,43 @@ export class PlayerController {
     boundaryWarning: false,
     boundaryProximity: 0,
     speedLineIntensity: 0,
+    boltCooldown: 0,
+    homingCooldown: 0,
+    lanceCooldown: 0,
+    lanceChargeProgress: 0,
+    barrierActive: false,
+    barrierCooldown: 0,
+    barrierJustGuardWindow: false,
+    reticleSpread: 0,
   };
 
   public constructor(scene: THREE.Scene) {
     this.scene = scene;
     this.rig = createPlayerWitchModel();
     this.scene.add(this.rig.root);
+
+    // Attach Aegis Barrier visual shell (radius 3.2m) to player root
+    this.barrierRig = createAegisBarrierRig(MAGIC_CONFIG.BARRIER_RADIUS);
+    this.rig.root.add(this.barrierRig.group);
+
+    // Attach Starlight Lance casting circle directly ahead of staff
+    const chargeTex = createMagicCircleTexture('#7dd3fc', '#fef08a');
+    this.lanceChargeMat = new THREE.MeshBasicMaterial({
+      map: chargeTex,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.lanceChargeMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.8, 3.8),
+      this.lanceChargeMat,
+    );
+    this.lanceChargeMesh.position.set(0.32, 0.25, -2.5);
+    this.lanceChargeMesh.visible = false;
+    this.rig.root.add(this.lanceChargeMesh);
+
     this.resetToSpawn();
   }
 
@@ -152,11 +229,20 @@ export class PlayerController {
     this.smoothedMouseTurn = 0;
     this.rollTimer = 0;
     this.rollDirection = 0;
+    this.rollForwardSpeed = 0;
     this.rollCooldown = 0;
     this.iFrameTimer = 0;
     this.isBoosting = false;
     this.ringBoostTimer = 0;
     this.ringsPassed = 0;
+    this.boltCooldown = 0;
+    this.homingCooldown = 0;
+    this.lanceCooldown = 0;
+    this.lanceChargeTimer = 0;
+    this.barrierActive = false;
+    this.barrierElapsed = 0;
+    this.barrierCooldown = 0;
+    this.reticleSpread = 0;
     this.hp = RESOURCE_CONFIG.MAX_HP;
     this.mp = RESOURCE_CONFIG.MAX_MP;
     this.stamina = RESOURCE_CONFIG.MAX_STAMINA;
@@ -166,6 +252,9 @@ export class PlayerController {
     this.boundaryProximity = 0;
     this.shakeTrauma = 0;
     this.currentFov = CAMERA_CONFIG.FOV_MIN;
+
+    this.barrierRig.group.visible = false;
+    this.lanceChargeMesh.visible = false;
 
     this.updateOrientationVectors();
     this.syncModelTransform(0, 0);
@@ -189,9 +278,38 @@ export class PlayerController {
     this.shakeTrauma = clamp(this.shakeTrauma + amount, 0, 1);
   }
 
-  /**
-   * Gentle hovering animation used during TITLE and COUNTDOWN states.
-   */
+  public isInvulnerable(): boolean {
+    return this.iFrameTimer > 0;
+  }
+
+  public isBarrierActive(): boolean {
+    return this.barrierActive;
+  }
+
+  public getBarrierElapsed(): number {
+    return this.barrierElapsed;
+  }
+
+  public getHp(): number {
+    return this.hp;
+  }
+
+  public takeDamage(amount: number): boolean {
+    if (amount <= 0) return false;
+    this.hp = Math.max(0, this.hp - amount);
+    this.addCameraShake(amount >= 15 ? 0.52 : 0.28);
+    return this.hp <= 0;
+  }
+
+  public heal(amount: number): void {
+    this.hp = Math.min(RESOURCE_CONFIG.MAX_HP, this.hp + amount);
+  }
+
+  public onJustGuardSuccess(): void {
+    this.mp = Math.min(RESOURCE_CONFIG.MAX_MP, this.mp + RESOURCE_CONFIG.JUST_GUARD_MP_GAIN);
+    this.addCameraShake(0.42);
+  }
+
   public updateHover(dt: number, camera?: THREE.PerspectiveCamera): void {
     this.hoverClock += dt;
     const hoverOffset = Math.sin(this.hoverClock * 2.4) * 0.45;
@@ -203,6 +321,8 @@ export class PlayerController {
     this.updateOrientationVectors();
     this.rig.root.quaternion.copy(this.orientation);
     this.rig.bankGroup.rotation.z = Math.sin(this.hoverClock * 1.3) * 0.04;
+    this.barrierRig.group.visible = false;
+    this.lanceChargeMesh.visible = false;
     this.animateRigDetails(dt, 4);
 
     if (camera) {
@@ -210,9 +330,6 @@ export class PlayerController {
     }
   }
 
-  /**
-   * Full 6DoF-inspired flight physics, barrel roll, boost, ring gates, boundary pushback, and camera.
-   */
   public updatePlaying(
     dt: number,
     input: PlayerInputFrame,
@@ -220,18 +337,20 @@ export class PlayerController {
     stoneRings: readonly StoneRingData[],
     onRingPassed: (ringId: number) => void,
     camera: THREE.PerspectiveCamera,
+    lockedEnemy: EnemyEntity | null,
+    pools: PoolManager,
+    spellCallbacks: PlayerSpellCallbacks,
   ): void {
     this.hoverClock += dt;
     this.prevPosition.copy(this.position);
 
-    // 1. Look orientation (YXZ Euler -> Quaternion, pitch strictly clamped ±75° to prevent gimbal lock)
+    // 1. Look orientation (YXZ Euler -> Quaternion, pitch clamped +-75 deg)
     const sens = FLIGHT_CONFIG.MOUSE_SENSITIVITY_BASE * settings.mouseSensitivity;
     this.yaw -= input.mouseDeltaX * sens;
     const pitchSign = settings.invertY ? 1 : -1;
     this.pitch = clampPitch(this.pitch + pitchSign * input.mouseDeltaY * sens);
     this.updateOrientationVectors();
 
-    // Smooth mouse turn rate for natural broom banking
     const instTurnRate = dt > 1e-5 ? clamp((input.mouseDeltaX * sens) / dt, -2.5, 2.5) : 0;
     this.smoothedMouseTurn = expDamp(this.smoothedMouseTurn, instTurnRate, 10, dt);
 
@@ -239,6 +358,11 @@ export class PlayerController {
     if (this.rollCooldown > 0) this.rollCooldown = Math.max(0, this.rollCooldown - dt);
     if (this.iFrameTimer > 0) this.iFrameTimer = Math.max(0, this.iFrameTimer - dt);
     if (this.ringBoostTimer > 0) this.ringBoostTimer = Math.max(0, this.ringBoostTimer - dt);
+    if (this.boltCooldown > 0) this.boltCooldown = Math.max(0, this.boltCooldown - dt);
+    if (this.homingCooldown > 0) this.homingCooldown = Math.max(0, this.homingCooldown - dt);
+    if (this.lanceCooldown > 0) this.lanceCooldown = Math.max(0, this.lanceCooldown - dt);
+    if (this.barrierCooldown > 0) this.barrierCooldown = Math.max(0, this.barrierCooldown - dt);
+    this.reticleSpread = expDamp(this.reticleSpread, 0, 12, dt);
 
     // 3. Barrel Roll Dodge Trigger (Q = left, E = right)
     const wantsRollLeft = input.rollLeftPressed;
@@ -252,10 +376,11 @@ export class PlayerController {
       this.stamina -= FLIGHT_CONFIG.ROLL_STAMINA_COST;
       this.staminaRegenDelay = RESOURCE_CONFIG.STAMINA_REGEN_DELAY;
       this.rollDirection = wantsRollLeft ? -1 : 1;
+      this.rollForwardSpeed = Math.max(0, this.velocity.dot(this.forwardDir));
       this.rollTimer = FLIGHT_CONFIG.ROLL_DURATION;
       this.iFrameTimer = FLIGHT_CONFIG.ROLL_IFRAME_DURATION;
       this.rollCooldown = FLIGHT_CONFIG.ROLL_COOLDOWN;
-      this.rollVelocity.copy(this.rightDir).multiplyScalar(this.rollDirection * FLIGHT_CONFIG.ROLL_SPEED);
+      this.rollVelocity.copy(this.rightDir);
       this.addCameraShake(0.26);
     }
 
@@ -277,13 +402,17 @@ export class PlayerController {
     if (this.rollTimer > 0) {
       this.rollTimer = Math.max(0, this.rollTimer - dt);
       const rollRatio = this.rollTimer / FLIGHT_CONFIG.ROLL_DURATION;
-      // Preserve a bit of forward momentum while dashing sideways cleanly
+      const rollParts = computeBarrelRollComponents(
+        this.rollForwardSpeed,
+        this.rollDirection,
+        rollRatio,
+      );
       this.targetVelocity
-        .copy(this.rollVelocity)
-        .multiplyScalar(0.55 + 0.45 * rollRatio);
+        .copy(this.forwardDir)
+        .multiplyScalar(rollParts.forwardSpeed)
+        .addScaledVector(this.rollVelocity, rollParts.lateralSpeed);
       this.velocity.lerp(this.targetVelocity, expDampFactor(18, dt));
     } else if (!hasMoveInput && this.ringBoostTimer <= 0) {
-      // Smooth exponential hover drag when no movement key is held
       this.velocity.multiplyScalar(Math.exp(-FLIGHT_CONFIG.HOVER_DRAG * dt));
       if (this.velocity.lengthSq() < 0.01) {
         this.velocity.set(0, 0, 0);
@@ -321,7 +450,6 @@ export class PlayerController {
         this.targetVelocity.addScaledVector(WORLD_UP, vertSpeed * input.vertical);
       }
 
-      // Accelerate smoothly toward targetVelocity using physical acceleration cap
       _tmpVec1.copy(this.targetVelocity).sub(this.velocity);
       const diffLen = _tmpVec1.length();
       const maxDeltaV =
@@ -338,7 +466,7 @@ export class PlayerController {
     // 6. Position integration
     this.position.addScaledVector(this.velocity, dt);
 
-    // 7. Check Stone Arcane Ring Gate Pass-Through (Stamina Full Restore + Speed Boost)
+    // 7. Stone Arcane Ring Gate Pass-Through
     for (let i = 0; i < stoneRings.length; i++) {
       const ring = stoneRings[i];
       if (ring.cooldown > 0) continue;
@@ -387,7 +515,10 @@ export class PlayerController {
     this.position.set(deflected.x, deflected.y, deflected.z);
     this.velocity.set(deflected.vx, deflected.vy, deflected.vz);
 
-    // 9. Resource Regeneration
+    // 9. Magic Abilities (Barrier, Bolt, Homing, Starlight Lance)
+    this.updateSpells(dt, input, lockedEnemy, pools, spellCallbacks);
+
+    // 10. Resource Regeneration
     if (this.staminaRegenDelay > 0) {
       this.staminaRegenDelay = Math.max(0, this.staminaRegenDelay - dt);
     } else if (this.stamina < RESOURCE_CONFIG.MAX_STAMINA) {
@@ -399,14 +530,14 @@ export class PlayerController {
 
     if (this.mpRegenDelay > 0) {
       this.mpRegenDelay = Math.max(0, this.mpRegenDelay - dt);
-    } else if (this.mp < RESOURCE_CONFIG.MAX_MP) {
+    } else if (!this.barrierActive && this.mp < RESOURCE_CONFIG.MAX_MP) {
       this.mp = Math.min(
         RESOURCE_CONFIG.MAX_MP,
         this.mp + RESOURCE_CONFIG.MP_REGEN_RATE * dt,
       );
     }
 
-    // 10. Banking & Visual Rig Update
+    // 11. Banking & Visual Rig Update
     const speed = this.velocity.length();
     const targetBank = computeTargetBankAngle(this.smoothedMouseTurn, input.strafe);
     this.bankAngle = expDamp(
@@ -418,6 +549,200 @@ export class PlayerController {
 
     this.syncModelTransform(dt, speed);
     this.updateCamera(dt, camera, speed);
+  }
+
+  private updateSpells(
+    dt: number,
+    input: PlayerInputFrame,
+    lockedEnemy: EnemyEntity | null,
+    pools: PoolManager,
+    callbacks: PlayerSpellCallbacks,
+  ): void {
+    // Compute world muzzle position at right staff tip
+    this.muzzlePos
+      .copy(this.position)
+      .addScaledVector(this.forwardDir, 1.8)
+      .addScaledVector(this.rightDir, 0.42)
+      .addScaledVector(this.upDir, 0.28);
+
+    // --- Magic 4: Aegis Barrier (RMB hold) ---
+    if (input.barrierHeld) {
+      if (!this.barrierActive) {
+        if (
+          this.barrierCooldown <= 0 &&
+          this.mp >= MAGIC_CONFIG.BARRIER_ACTIVATE_MP_COST
+        ) {
+          this.mp -= MAGIC_CONFIG.BARRIER_ACTIVATE_MP_COST;
+          this.mpRegenDelay = RESOURCE_CONFIG.MP_REGEN_DELAY;
+          this.barrierActive = true;
+          this.barrierElapsed = 0;
+        }
+      } else {
+        this.barrierElapsed += dt;
+        this.mp = Math.max(0, this.mp - MAGIC_CONFIG.BARRIER_DRAIN_MP_PER_SEC * dt);
+        this.mpRegenDelay = RESOURCE_CONFIG.MP_REGEN_DELAY;
+        if (this.mp <= 0.1) {
+          this.barrierActive = false;
+          this.barrierCooldown = MAGIC_CONFIG.BARRIER_COOLDOWN;
+        }
+      }
+    } else if (this.barrierActive) {
+      this.barrierActive = false;
+      this.barrierCooldown = MAGIC_CONFIG.BARRIER_COOLDOWN;
+    }
+
+    // Visual update for Aegis Barrier
+    this.barrierRig.group.visible = this.barrierActive;
+    if (this.barrierActive) {
+      const inJustWindow = this.barrierElapsed <= MAGIC_CONFIG.BARRIER_JUST_GUARD_WINDOW;
+      this.barrierRig.shellMesh.rotation.y += 1.4 * dt;
+      this.barrierRig.sealMesh.rotation.z -= 3.2 * dt;
+      this.barrierRig.shellMaterial.color.setHex(
+        inJustWindow ? WORLD_COLORS.BARRIER_JUST_GUARD : WORLD_COLORS.BARRIER_COLOR,
+      );
+      this.barrierRig.shellMaterial.opacity = inJustWindow ? 0.42 : 0.22;
+      this.barrierRig.sealMaterial.opacity = inJustWindow ? 0.95 : 0.72;
+    }
+
+    // --- Magic 3: Starlight Lance (R or 2, 0.55s cast -> 350m penetrating beam) ---
+    if (
+      input.lancePressed &&
+      this.lanceCooldown <= 0 &&
+      this.lanceChargeTimer <= 0 &&
+      this.mp >= MAGIC_CONFIG.LANCE_MP_COST
+    ) {
+      this.mp -= MAGIC_CONFIG.LANCE_MP_COST;
+      this.mpRegenDelay = RESOURCE_CONFIG.MP_REGEN_DELAY;
+      this.lanceChargeTimer = MAGIC_CONFIG.LANCE_CHARGE_TIME;
+    }
+
+    if (this.lanceChargeTimer > 0) {
+      this.lanceChargeTimer -= dt;
+      const progress = clamp(
+        1 - this.lanceChargeTimer / MAGIC_CONFIG.LANCE_CHARGE_TIME,
+        0,
+        1,
+      );
+      this.lanceChargeMesh.visible = true;
+      this.lanceChargeMesh.scale.setScalar(0.35 + progress * 1.15);
+      this.lanceChargeMesh.rotation.z += (4 + progress * 8) * dt;
+
+      if (this.lanceChargeTimer <= 0) {
+        this.lanceChargeTimer = 0;
+        this.lanceChargeMesh.visible = false;
+        this.lanceCooldown = MAGIC_CONFIG.LANCE_COOLDOWN;
+        this.reticleSpread = 1.4;
+        this.addCameraShake(0.46);
+
+        // Aim straight along reticle (with slight assist toward locked target if nearly aligned)
+        this.computeAimDirection(lockedEnemy, false, MAGIC_CONFIG.BOLT_SOFT_LOCK_MAX_ANGLE_RAD);
+        pools.spawnMagicCircle(
+          this.muzzlePos,
+          this.orientation,
+          WORLD_COLORS.PLAYER_LANCE,
+          2.0,
+          7.5,
+          0.42,
+          5.0,
+        );
+        callbacks.onFireLance(this.muzzlePos, this.aimDir);
+      }
+    } else {
+      this.lanceChargeMesh.visible = false;
+    }
+
+    // --- Magic 2: Homing Missiles (F or 1, 4 missiles) ---
+    if (
+      input.homingPressed &&
+      this.homingCooldown <= 0 &&
+      this.mp >= MAGIC_CONFIG.HOMING_MP_COST
+    ) {
+      this.mp -= MAGIC_CONFIG.HOMING_MP_COST;
+      this.mpRegenDelay = RESOURCE_CONFIG.MP_REGEN_DELAY;
+      this.homingCooldown = MAGIC_CONFIG.HOMING_COOLDOWN;
+      this.reticleSpread = 0.9;
+      this.addCameraShake(0.18);
+
+      pools.spawnMagicCircle(
+        this.muzzlePos,
+        this.orientation,
+        WORLD_COLORS.PLAYER_HOMING,
+        1.4,
+        4.6,
+        0.35,
+        4.2,
+      );
+      callbacks.onFireHoming(
+        this.muzzlePos,
+        this.forwardDir,
+        this.rightDir,
+        this.upDir,
+        lockedEnemy ? lockedEnemy.id : null,
+      );
+    }
+
+    // --- Magic 1: Magic Bolt (LMB tap/hold, rapid fire with up to 6 deg soft-lock assist) ---
+    if (
+      (input.primaryFireHeld || input.primaryFirePressed) &&
+      this.boltCooldown <= 0 &&
+      this.lanceChargeTimer <= 0 &&
+      this.mp >= MAGIC_CONFIG.BOLT_MP_COST
+    ) {
+      this.mp -= MAGIC_CONFIG.BOLT_MP_COST;
+      this.mpRegenDelay = RESOURCE_CONFIG.MP_REGEN_DELAY;
+      this.boltCooldown = MAGIC_CONFIG.BOLT_COOLDOWN;
+      this.reticleSpread = Math.min(1.0, this.reticleSpread + 0.42);
+
+      this.computeAimDirection(lockedEnemy, true, MAGIC_CONFIG.BOLT_SOFT_LOCK_MAX_ANGLE_RAD);
+      callbacks.onFireBolt(this.muzzlePos, this.aimDir);
+    }
+  }
+
+  /**
+   * Computes projectile direction from muzzle toward camera crosshair point,
+   * applying up to `maxAssistAngleRad` (6 deg) auto-aim toward the locked target's lead position.
+   */
+  private computeAimDirection(
+    lockedEnemy: EnemyEntity | null,
+    useLead: boolean,
+    maxAssistAngleRad: number,
+  ): void {
+    // Baseline crosshair ray point 180m ahead of camera look direction
+    _tmpVec4
+      .copy(this.cameraLookTarget)
+      .sub(this.cameraPos);
+    safeNormalize(_tmpVec4, this.forwardDir);
+    _tmpVec5.copy(this.cameraPos).addScaledVector(_tmpVec4, 180);
+
+    this.aimDir.copy(_tmpVec5).sub(this.muzzlePos);
+    safeNormalize(this.aimDir, this.forwardDir);
+
+    if (!lockedEnemy) return;
+
+    if (useLead) {
+      computeLeadPosition(
+        this.muzzlePos,
+        lockedEnemy.position,
+        lockedEnemy.velocity,
+        MAGIC_CONFIG.BOLT_SPEED,
+        _tmpVec5,
+      );
+    } else {
+      _tmpVec5.copy(lockedEnemy.position);
+    }
+
+    _tmpVec4.copy(_tmpVec5).sub(this.muzzlePos);
+    safeNormalize(_tmpVec4, this.aimDir);
+
+    const dot = clamp(this.aimDir.dot(_tmpVec4), -1, 1);
+    const angle = Math.acos(dot);
+    if (angle <= maxAssistAngleRad) {
+      this.aimDir.copy(_tmpVec4);
+    } else if (angle > 1e-4 && angle < maxAssistAngleRad * 3.5) {
+      const alpha = maxAssistAngleRad / angle;
+      this.aimDir.lerp(_tmpVec4, alpha);
+      safeNormalize(this.aimDir, this.forwardDir);
+    }
   }
 
   public getTelemetry(): PlayerTelemetry {
@@ -438,6 +763,19 @@ export class PlayerController {
     this.telemetry.boundaryWarning = this.boundaryWarning;
     this.telemetry.boundaryProximity = this.boundaryProximity;
     this.telemetry.speedLineIntensity = computeSpeedLineIntensity(speed);
+    this.telemetry.boltCooldown = this.boltCooldown;
+    this.telemetry.homingCooldown = this.homingCooldown;
+    this.telemetry.lanceCooldown = this.lanceCooldown;
+    this.telemetry.lanceChargeProgress =
+      this.lanceChargeTimer > 0
+        ? clamp(1 - this.lanceChargeTimer / MAGIC_CONFIG.LANCE_CHARGE_TIME, 0, 1)
+        : 0;
+    this.telemetry.barrierActive = this.barrierActive;
+    this.telemetry.barrierCooldown = this.barrierCooldown;
+    this.telemetry.barrierJustGuardWindow =
+      this.barrierActive &&
+      this.barrierElapsed <= MAGIC_CONFIG.BARRIER_JUST_GUARD_WINDOW;
+    this.telemetry.reticleSpread = this.reticleSpread;
     return this.telemetry;
   }
 
@@ -458,7 +796,6 @@ export class PlayerController {
     this.rig.root.position.copy(this.position);
     this.rig.root.quaternion.copy(this.orientation);
 
-    // Combine banking tilt with full 360-degree barrel roll rotation
     let rollSpin = 0;
     if (this.rollTimer > 0) {
       const progress = 1 - this.rollTimer / FLIGHT_CONFIG.ROLL_DURATION;
@@ -473,16 +810,14 @@ export class PlayerController {
     const speedRatio = clamp(speed / FLIGHT_CONFIG.BOOST_SPEED, 0, 1.2);
     const boosted = this.isBoosting || this.ringBoostTimer > 0;
 
-    // Cloak streams backward with airspeed + gentle flutter
-    const flutter = Math.sin(this.hoverClock * (6 + speedRatio * 14)) * (0.04 + speedRatio * 0.08);
+    const flutter =
+      Math.sin(this.hoverClock * (6 + speedRatio * 14)) * (0.04 + speedRatio * 0.08);
     this.rig.cloakPivot.rotation.x = 0.16 + speedRatio * 0.62 + flutter;
 
-    // Spin broom's glowing arcane ring and magic circle
     const runeSpeed = boosted ? 4.8 : 1.6 + speedRatio * 1.4;
     this.rig.runeRing.rotation.z += runeSpeed * dt;
     this.rig.runeDisc.rotation.z -= runeSpeed * 0.75 * dt;
 
-    // Thruster flame cone scales & shifts cyan -> gold during boost / ring boost
     const thrusterScaleZ = 0.35 + speedRatio * 1.35 + (boosted ? 0.65 : 0);
     const thrusterScaleXY = 0.7 + speedRatio * 0.45 + (boosted ? 0.25 : 0);
     this.rig.thrusterCore.scale.set(thrusterScaleXY, thrusterScaleXY, thrusterScaleZ);
@@ -491,9 +826,9 @@ export class PlayerController {
     );
     this.rig.thrusterMaterial.opacity = 0.3 + clamp(speedRatio * 0.55, 0, 0.65);
 
-    // Staff crystal spin & glow
     this.rig.staffOrb.rotation.y += 2.2 * dt;
-    this.rig.staffOrbMaterial.emissiveIntensity = boosted ? 2.4 : 1.3 + speedRatio * 0.5;
+    this.rig.staffOrbMaterial.emissiveIntensity =
+      this.lanceChargeTimer > 0 ? 3.2 : boosted ? 2.4 : 1.3 + speedRatio * 0.5;
   }
 
   private computeDesiredCameraPos(out: THREE.Vector3): void {
@@ -524,7 +859,6 @@ export class PlayerController {
     this.cameraPos.lerp(_tmpVec1, followAlpha);
     this.cameraLookTarget.lerp(_tmpVec2, lookAlpha);
 
-    // Apply decaying trauma^2 camera shake
     _tmpVec4.copy(this.cameraPos);
     if (this.shakeTrauma > 0.001) {
       this.shakeClock += dt * 42;
@@ -538,7 +872,6 @@ export class PlayerController {
     camera.up.copy(WORLD_UP);
     camera.lookAt(this.cameraLookTarget);
 
-    // Dynamic speed-linked FOV (65° idle -> 84° boost max)
     const targetFov = computeTargetFov(speed);
     const nextFov = expDamp(
       this.currentFov,

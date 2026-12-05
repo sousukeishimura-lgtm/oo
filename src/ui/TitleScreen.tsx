@@ -1,16 +1,22 @@
 import { useEffect } from 'react';
-import type { GameSettings, QualityPreset } from '../types/game';
+import type {
+  DifficultyLevel,
+  GameSettings,
+  QualityPreset,
+} from '../types/game';
 
 interface TitleScreenProps {
   settings: GameSettings;
   onStart: () => void;
   onUpdateQuality: (quality: QualityPreset) => void;
+  onUpdateDifficulty: (difficulty: DifficultyLevel) => void;
 }
 
 export function TitleScreen({
   settings,
   onStart,
   onUpdateQuality,
+  onUpdateDifficulty,
 }: TitleScreenProps) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
@@ -34,12 +40,12 @@ export function TitleScreen({
       {/* Top left quiet wordmark spacer */}
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium tracking-[0.22em] text-amber-200/85 uppercase hud-text-shadow">
-          Sky Citadel Flight Arena
+          Sky Citadel Aerial Combat
         </span>
       </div>
 
       {/* Main Title Lockup in left negative sky space so the orbiting tower stays unobstructed */}
-      <div className="max-w-lg pointer-events-auto">
+      <div className="max-w-xl pointer-events-auto">
         {/* Custom Arcane Winged Broom SVG Crest */}
         <svg
           viewBox="0 0 360 76"
@@ -47,15 +53,12 @@ export function TitleScreen({
           aria-hidden="true"
         >
           <g fill="none" strokeLinecap="round" strokeLinejoin="round">
-            {/* Astrolabe arc */}
             <circle cx="38" cy="38" r="26" stroke="#e6bc5c" strokeWidth="1.75" opacity="0.9" />
             <circle cx="38" cy="38" r="18" stroke="#38e4ff" strokeWidth="1.25" strokeDasharray="4 4" opacity="0.85" />
-            {/* Crossed broom & star compass */}
             <path d="M12 52 L64 24" stroke="#f8fafc" strokeWidth="2.4" />
             <path d="M56 20 L68 22 L62 32" stroke="#e6bc5c" strokeWidth="2" />
             <path d="M10 54 L20 45 L18 57 Z" fill="#e6bc5c" stroke="#e6bc5c" strokeWidth="1" />
             <polygon points="38,24 41,35 52,38 41,41 38,52 35,41 24,38 35,35" fill="#38e4ff" opacity="0.9" />
-            {/* Decorative golden filigree wing rule */}
             <path d="M78 38 L344 38" stroke="#e6bc5c" strokeWidth="1.25" opacity="0.65" />
             <path d="M78 38 L94 28 L128 28" stroke="#e6bc5c" strokeWidth="1.25" opacity="0.85" />
             <path d="M78 38 L94 48 L118 48" stroke="#38e4ff" strokeWidth="1.25" opacity="0.7" />
@@ -68,12 +71,12 @@ export function TitleScreen({
         </h1>
 
         <p className="mt-4 text-sm md:text-base text-slate-200/95 leading-relaxed max-w-md hud-text-shadow">
-          高度360mの浮遊遺跡群を駆け抜ける3D空中箒フライト。
-          古代の石環をくぐり抜け、自在な3次元機動を体感せよ。
+          高度360mの浮遊遺跡群で繰り広げる3D空中箒魔法戦。
+          ロックオン射撃とジャストガードで敵魔女編隊と大魔女を撃破せよ。
         </p>
 
-        {/* Primary CTA + Quality Preset */}
-        <div className="mt-8 flex flex-wrap items-center gap-4">
+        {/* Primary CTA + Difficulty & Quality Selectors */}
+        <div className="mt-8 flex flex-wrap items-center gap-3.5">
           <button
             type="button"
             data-start="true"
@@ -83,8 +86,38 @@ export function TitleScreen({
             }}
             className="px-8 py-3.5 text-base font-semibold tracking-wider text-slate-950 bg-amber-400 hover:bg-amber-300 active:bg-amber-500 border border-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-[0_6px_24px_rgba(245,158,11,0.35)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
           >
-            Start Flight
+            Start Sortie
           </button>
+
+          <div
+            className="inline-flex items-center p-1 border border-slate-400/35"
+            style={{ backgroundColor: 'rgba(13, 24, 46, 0.82)' }}
+            role="group"
+            aria-label="Difficulty"
+          >
+            <span className="px-2.5 text-xs font-medium tracking-wider text-slate-300 uppercase whitespace-nowrap">
+              Difficulty
+            </span>
+            {(['NORMAL', 'HARD'] as const).map((level) => {
+              const active = settings.difficulty === level;
+              return (
+                <button
+                  key={level}
+                  type="button"
+                  onClick={() => onUpdateDifficulty(level)}
+                  className={`px-3 py-1.5 text-xs font-semibold tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? level === 'HARD'
+                        ? 'bg-rose-400 text-slate-950'
+                        : 'bg-amber-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {level}
+                </button>
+              );
+            })}
+          </div>
 
           <div
             className="inline-flex items-center p-1 border border-slate-400/35"
@@ -126,13 +159,17 @@ export function TitleScreen({
       >
         <span>WASD Move</span>
         <span aria-hidden="true" className="text-amber-300/80">·</span>
-        <span>Mouse Aim</span>
+        <span>LMB Bolt</span>
         <span aria-hidden="true" className="text-amber-300/80">·</span>
-        <span>Space / C Climb &amp; Dive</span>
+        <span>F Homing</span>
         <span aria-hidden="true" className="text-amber-300/80">·</span>
-        <span>Shift Boost</span>
+        <span>R Lance</span>
         <span aria-hidden="true" className="text-amber-300/80">·</span>
-        <span>Q / E Barrel Roll</span>
+        <span>RMB Barrier</span>
+        <span aria-hidden="true" className="text-amber-300/80">·</span>
+        <span>Tab Lock</span>
+        <span aria-hidden="true" className="text-amber-300/80">·</span>
+        <span>Q / E Roll</span>
         <span aria-hidden="true" className="text-amber-300/80">·</span>
         <span>Esc / P Pause</span>
       </div>

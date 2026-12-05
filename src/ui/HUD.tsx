@@ -1,4 +1,4 @@
-import { FLIGHT_CONFIG } from '../config/constants';
+import { FLIGHT_CONFIG, MAGIC_CONFIG } from '../config/constants';
 import type { HudSnapshot } from '../types/game';
 
 interface HUDProps {
@@ -32,8 +32,25 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
     Math.min(100, (hud.speed / FLIGHT_CONFIG.BOOST_SPEED) * 100),
   );
 
-  const reticleSpread = hud.isRolling ? 12 : hud.isBoosting ? 7 : 0;
-  const rollReady = hud.rollCooldownRemaining <= 0.01 && hud.stamina >= FLIGHT_CONFIG.ROLL_STAMINA_COST;
+  const reticleSpread =
+    (hud.isRolling ? 12 : hud.isBoosting ? 7 : 0) + hud.reticleSpread * 9;
+  const rollReady =
+    hud.rollCooldownRemaining <= 0.01 &&
+    hud.stamina >= FLIGHT_CONFIG.ROLL_STAMINA_COST;
+
+  const boltReady =
+    hud.boltCooldown <= 0.01 && hud.mp >= MAGIC_CONFIG.BOLT_MP_COST;
+  const homingReady =
+    hud.homingCooldown <= 0.01 && hud.mp >= MAGIC_CONFIG.HOMING_MP_COST;
+  const lanceReady =
+    hud.lanceCooldown <= 0.01 && hud.mp >= MAGIC_CONFIG.LANCE_MP_COST;
+  const barrierReady =
+    hud.barrierActive ||
+    (hud.barrierCooldown <= 0.01 &&
+      hud.mp >= MAGIC_CONFIG.BARRIER_ACTIVATE_MP_COST);
+
+  const chargeCirc = 2 * Math.PI * 26;
+  const chargeDashOffset = chargeCirc * (1 - hud.lanceChargeProgress);
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
@@ -46,7 +63,10 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
           style={{ opacity: hud.speedLineIntensity * 0.52 }}
           aria-hidden="true"
         >
-          <g stroke={hud.ringBoostTimer > 0 ? '#fde68a' : '#f0f9ff'} strokeLinecap="round">
+          <g
+            stroke={hud.ringBoostTimer > 0 ? '#fde68a' : '#f0f9ff'}
+            strokeLinecap="round"
+          >
             {SPEED_LINE_ANGLES.map((angle, idx) => {
               const rad = (angle * Math.PI) / 180;
               const innerR = 340 + (idx % 3) * 32 - hud.speedLineIntensity * 42;
@@ -71,6 +91,17 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
         </svg>
       )}
 
+      {/* Damage Vignette Flash */}
+      {hud.damageFlashTimer > 0 && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            boxShadow: `inset 0 0 90px rgba(239, 68, 68, ${Math.min(0.75, hud.damageFlashTimer * 2.1)})`,
+            border: '2px solid rgba(248, 113, 113, 0.7)',
+          }}
+        />
+      )}
+
       {/* Arena Boundary Warning Frame */}
       {hud.boundaryWarning && (
         <div
@@ -80,7 +111,8 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
             border: '3px solid rgba(248, 113, 113, 0.85)',
           }}
         >
-          <div className="absolute top-16 left-1/2 -translate-x-1/2 px-5 py-1.5 border border-red-400/80 text-red-100 text-xs font-bold tracking-[0.28em] uppercase"
+          <div
+            className="absolute top-16 left-1/2 -translate-x-1/2 px-5 py-1.5 border border-red-400/80 text-red-100 text-xs font-bold tracking-[0.28em] uppercase"
             style={{ backgroundColor: 'rgba(127, 29, 29, 0.85)' }}
           >
             AREA BOUNDARY
@@ -88,31 +120,90 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
         </div>
       )}
 
-      {/* Top Bar: Compact Compass Strip (top-center) & Pause Button (top-right) */}
-      <div
-        className="fixed top-4 left-1/2 -translate-x-1/2 px-4 py-1.5 border border-amber-200/30 flex items-center gap-3 text-xs tracking-[0.18em] text-slate-100 tabular-nums"
-        style={{ backgroundColor: 'rgba(11, 20, 38, 0.78)' }}
-      >
-        <span className="text-amber-300 font-bold">{getCardinalLabel(hdgInt)}</span>
-        <span className="font-mono text-sm font-semibold">{String(hdgInt).padStart(3, '0')}&deg;</span>
-        <span aria-hidden="true" className="text-slate-500">/</span>
-        <span className="text-slate-200 font-mono">PITCH {pitchInt >= 0 ? `+${pitchInt}` : pitchInt}&deg;</span>
-      </div>
+      {/* Top-Center: Compact Compass Strip + Optional Wave 4 Boss HP Bar */}
+      <div className="fixed top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2">
+        <div
+          className="px-4 py-1.5 border border-amber-200/30 flex items-center gap-3 text-xs tracking-[0.18em] text-slate-100 tabular-nums"
+          style={{ backgroundColor: 'rgba(11, 20, 38, 0.78)' }}
+        >
+          <span className="text-amber-300 font-bold">
+            {getCardinalLabel(hdgInt)}
+          </span>
+          <span className="font-mono text-sm font-semibold">
+            {String(hdgInt).padStart(3, '0')}&deg;
+          </span>
+          <span aria-hidden="true" className="text-slate-500">
+            /
+          </span>
+          <span className="text-slate-200 font-mono">
+            PITCH {pitchInt >= 0 ? `+${pitchInt}` : pitchInt}&deg;
+          </span>
+        </div>
 
-      <div className="fixed top-4 right-5 flex items-center gap-3 pointer-events-auto">
-        {hud.ringsPassed > 0 && (
+        {/* Boss HP Bar (Wave 4) */}
+        {hud.bossInfo && (
           <div
-            className="px-3 py-1.5 border border-amber-300/40 text-right pointer-events-none"
-            style={{ backgroundColor: 'rgba(11, 20, 38, 0.78)' }}
+            className="w-[380px] max-w-[82vw] px-4 py-2 border border-fuchsia-300/55"
+            style={{ backgroundColor: 'rgba(18, 12, 36, 0.86)' }}
           >
-            <div className="text-[10px] tracking-[0.2em] text-amber-200/90 uppercase leading-none">
-              Rings
+            <div className="flex items-center justify-between text-[11px] font-bold tracking-[0.2em] uppercase">
+              <span className="text-fuchsia-200 flex items-center gap-2">
+                <span>{hud.bossInfo.name}</span>
+                {hud.bossInfo.phase === 2 && (
+                  <span className="px-1.5 py-0.5 text-[9px] bg-fuchsia-500/30 border border-fuchsia-300/60 text-fuchsia-100">
+                    PHASE II
+                  </span>
+                )}
+                {hud.bossInfo.isStunned && (
+                  <span className="px-1.5 py-0.5 text-[9px] bg-amber-400/25 border border-amber-300/70 text-amber-200">
+                    STUNNED
+                  </span>
+                )}
+              </span>
+              <span className="font-mono text-slate-200 tabular-nums">
+                {Math.round(hud.bossInfo.hp)} / {hud.bossInfo.maxHp}
+              </span>
             </div>
-            <div className="text-lg font-bold text-amber-300 tabular-nums leading-tight">
-              {hud.ringsPassed}
+            <div className="mt-1.5 h-2.5 bg-slate-950/95 border border-fuchsia-400/35 overflow-hidden">
+              <div
+                className="h-full origin-left"
+                style={{
+                  transform: `scaleX(${Math.max(0, Math.min(1, hud.bossInfo.hp / hud.bossInfo.maxHp))})`,
+                  background:
+                    hud.bossInfo.phase === 2
+                      ? 'linear-gradient(90deg, #c026d3 0%, #f43f5e 100%)'
+                      : 'linear-gradient(90deg, #a855f7 0%, #e879f9 100%)',
+                }}
+              />
             </div>
           </div>
         )}
+      </div>
+
+      {/* Top-Right Combat Cluster: Wave, Remaining Enemies, Score, Combo, Pause */}
+      <div className="fixed top-4 right-5 flex items-start gap-2.5 pointer-events-auto">
+        <div
+          className="px-3.5 py-1.5 border border-amber-200/35 text-right pointer-events-none tabular-nums"
+          style={{ backgroundColor: 'rgba(11, 20, 38, 0.82)' }}
+        >
+          <div className="flex items-center justify-end gap-3 text-[11px] font-bold tracking-[0.18em] uppercase">
+            <span className="text-amber-300">
+              WAVE {hud.wave} / {hud.maxWaves}
+            </span>
+            <span className="text-slate-400">|</span>
+            <span className="text-sky-200">HOSTILES {hud.enemiesRemaining}</span>
+          </div>
+          <div className="mt-0.5 flex items-baseline justify-end gap-2.5">
+            {hud.combo >= 2 && (
+              <span className="text-xs font-extrabold tracking-wider text-amber-300">
+                {hud.combo}x COMBO
+              </span>
+            )}
+            <span className="text-base font-mono font-bold text-white">
+              {hud.score.toLocaleString()}
+            </span>
+          </div>
+        </div>
 
         <button
           type="button"
@@ -125,19 +216,62 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
           className="w-10 h-10 flex items-center justify-center border border-amber-300/45 text-slate-100 hover:text-amber-200 hover:border-amber-300 transition-colors cursor-pointer"
           style={{ backgroundColor: 'rgba(12, 22, 42, 0.84)' }}
         >
-          <svg viewBox="0 0 24 24" className="w-4 h-4" fill="currentColor" aria-hidden="true">
+          <svg
+            viewBox="0 0 24 24"
+            className="w-4 h-4"
+            fill="currentColor"
+            aria-hidden="true"
+          >
             <rect x="6" y="5" width="4" height="14" rx="1" />
             <rect x="14" y="5" width="4" height="14" rx="1" />
           </svg>
         </button>
       </div>
 
-      {/* Exact Center Astrolabe Reticle with dark contrast halo */}
+      {/* Exact Center Astrolabe Reticle + Hit Marker + Lance Charge Arc + Barrier Halo */}
       <div
         className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
         aria-hidden="true"
       >
-        <svg viewBox="0 0 80 80" className="w-16 h-16 overflow-visible">
+        <svg viewBox="0 0 80 80" className="w-20 h-20 overflow-visible">
+          {/* Barrier active outer halo */}
+          {hud.barrierActive && (
+            <circle
+              cx="40"
+              cy="40"
+              r="32"
+              fill="none"
+              stroke={hud.barrierJustGuardWindow ? '#fde047' : '#38e4ff'}
+              strokeWidth={hud.barrierJustGuardWindow ? '2.8' : '1.8'}
+              strokeDasharray="8 5"
+            />
+          )}
+
+          {/* Starlight Lance Charge Progress Ring */}
+          {hud.lanceChargeProgress > 0.01 && (
+            <>
+              <circle
+                cx="40"
+                cy="40"
+                r="26"
+                fill="none"
+                stroke="rgba(10, 18, 34, 0.78)"
+                strokeWidth="4.5"
+              />
+              <circle
+                cx="40"
+                cy="40"
+                r="26"
+                fill="none"
+                stroke="#fde047"
+                strokeWidth="2.6"
+                strokeDasharray={chargeCirc}
+                strokeDashoffset={chargeDashOffset}
+                transform="rotate(-90 40 40)"
+              />
+            </>
+          )}
+
           {/* Dark contrast outer strokes */}
           <circle
             cx="40"
@@ -147,10 +281,38 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
             stroke="rgba(10, 18, 34, 0.78)"
             strokeWidth="3.2"
           />
-          <line x1="40" y1={14 - reticleSpread} x2="40" y2={22 - reticleSpread * 0.4} stroke="rgba(10, 18, 34, 0.82)" strokeWidth="3.6" />
-          <line x1="40" y1={58 + reticleSpread * 0.4} x2="40" y2={66 + reticleSpread} stroke="rgba(10, 18, 34, 0.82)" strokeWidth="3.6" />
-          <line x1={14 - reticleSpread} y1="40" x2={22 - reticleSpread * 0.4} y2="40" stroke="rgba(10, 18, 34, 0.82)" strokeWidth="3.6" />
-          <line x1={58 + reticleSpread * 0.4} y1="40" x2={66 + reticleSpread} y2="40" stroke="rgba(10, 18, 34, 0.82)" strokeWidth="3.6" />
+          <line
+            x1="40"
+            y1={14 - reticleSpread}
+            x2="40"
+            y2={22 - reticleSpread * 0.4}
+            stroke="rgba(10, 18, 34, 0.82)"
+            strokeWidth="3.6"
+          />
+          <line
+            x1="40"
+            y1={58 + reticleSpread * 0.4}
+            x2="40"
+            y2={66 + reticleSpread}
+            stroke="rgba(10, 18, 34, 0.82)"
+            strokeWidth="3.6"
+          />
+          <line
+            x1={14 - reticleSpread}
+            y1="40"
+            x2={22 - reticleSpread * 0.4}
+            y2="40"
+            stroke="rgba(10, 18, 34, 0.82)"
+            strokeWidth="3.6"
+          />
+          <line
+            x1={58 + reticleSpread * 0.4}
+            y1="40"
+            x2={66 + reticleSpread}
+            y2="40"
+            stroke="rgba(10, 18, 34, 0.82)"
+            strokeWidth="3.6"
+          />
 
           {/* Crisp luminous inner lines */}
           <circle
@@ -158,14 +320,67 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
             cy="40"
             r={16 + reticleSpread * 0.45}
             fill="none"
-            stroke={hud.ringBoostTimer > 0 ? '#fbbf24' : '#e0f2fe'}
+            stroke={
+              hud.hardLockEnemyId !== null
+                ? '#fbbf24'
+                : hud.softLockEnemyId !== null
+                  ? '#38e4ff'
+                  : hud.ringBoostTimer > 0
+                    ? '#fbbf24'
+                    : '#e0f2fe'
+            }
             strokeWidth="1.35"
           />
-          <line x1="40" y1={14 - reticleSpread} x2="40" y2={22 - reticleSpread * 0.4} stroke="#ffffff" strokeWidth="1.6" />
-          <line x1="40" y1={58 + reticleSpread * 0.4} x2="40" y2={66 + reticleSpread} stroke="#ffffff" strokeWidth="1.6" />
-          <line x1={14 - reticleSpread} y1="40" x2={22 - reticleSpread * 0.4} y2="40" stroke="#ffffff" strokeWidth="1.6" />
-          <line x1={58 + reticleSpread * 0.4} y1="40" x2={66 + reticleSpread} y2="40" stroke="#ffffff" strokeWidth="1.6" />
-          <circle cx="40" cy="40" r="2.2" fill="#38e4ff" stroke="#0f172a" strokeWidth="1.2" />
+          <line
+            x1="40"
+            y1={14 - reticleSpread}
+            x2="40"
+            y2={22 - reticleSpread * 0.4}
+            stroke="#ffffff"
+            strokeWidth="1.6"
+          />
+          <line
+            x1="40"
+            y1={58 + reticleSpread * 0.4}
+            x2="40"
+            y2={66 + reticleSpread}
+            stroke="#ffffff"
+            strokeWidth="1.6"
+          />
+          <line
+            x1={14 - reticleSpread}
+            y1="40"
+            x2={22 - reticleSpread * 0.4}
+            y2="40"
+            stroke="#ffffff"
+            strokeWidth="1.6"
+          />
+          <line
+            x1={58 + reticleSpread * 0.4}
+            y1="40"
+            x2={66 + reticleSpread}
+            y2="40"
+            stroke="#ffffff"
+            strokeWidth="1.6"
+          />
+          <circle
+            cx="40"
+            cy="40"
+            r="2.2"
+            fill="#38e4ff"
+            stroke="#0f172a"
+            strokeWidth="1.2"
+          />
+
+          {/* Hit Marker X-ticks */}
+          {hud.hitMarkerTimer > 0 && (
+            <g stroke="#fde047" strokeWidth="2.2" strokeLinecap="round">
+              <line x1="27" y1="27" x2="33" y2="33" />
+              <line x1="53" y1="27" x2="47" y2="33" />
+              <line x1="27" y1="53" x2="33" y2="47" />
+              <line x1="53" y1="53" x2="47" y2="47" />
+            </g>
+          )}
         </svg>
       </div>
 
@@ -187,24 +402,58 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
                 className="mt-3 inline-block px-4 py-1 border border-amber-200/35 text-xs font-semibold tracking-[0.26em] text-sky-100 uppercase"
                 style={{ backgroundColor: 'rgba(11, 20, 38, 0.82)' }}
               >
-                Preparing Aether Broom
+                Wave {hud.wave} Engaging
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Ring Boost Notification Banner */}
-      {hud.ringBoostTimer > 0 && hud.gameState === 'PLAYING' && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 text-center pointer-events-none">
+      {/* Wave Clear Banner */}
+      {hud.gameState === 'WAVE_CLEAR' && (
+        <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
           <div
-            className="px-4 py-1 border border-amber-300/60 text-xs font-bold tracking-[0.26em] text-amber-200 uppercase"
-            style={{ backgroundColor: 'rgba(11, 20, 38, 0.85)' }}
+            className="px-8 py-5 border border-amber-300/70 text-center"
+            style={{ backgroundColor: 'rgba(11, 20, 38, 0.88)' }}
           >
-            RING BOOST · STAMINA FULL
+            <div className="text-xs font-bold tracking-[0.26em] text-emerald-300 uppercase">
+              HP RESTORED +35
+            </div>
+            <div className="mt-1 text-3xl md:text-4xl font-extrabold tracking-[0.12em] text-amber-300 uppercase">
+              WAVE {hud.wave} CLEAR
+            </div>
+            <div className="mt-2 text-xs font-mono tracking-[0.2em] text-slate-200 uppercase tabular-nums">
+              NEXT WAVE IN {Math.max(1, Math.ceil(hud.waveClearTimer))}s
+            </div>
           </div>
         </div>
       )}
+
+      {/* Just Guard Banner */}
+      {hud.justGuardBannerTimer > 0 && hud.gameState === 'PLAYING' && (
+        <div className="fixed top-[28%] left-1/2 -translate-x-1/2 text-center pointer-events-none">
+          <div
+            className="px-5 py-1.5 border border-amber-300 text-xs font-extrabold tracking-[0.26em] text-amber-200 uppercase shadow-lg"
+            style={{ backgroundColor: 'rgba(120, 53, 15, 0.86)' }}
+          >
+            JUST GUARD! +35 MP · REFLECT
+          </div>
+        </div>
+      )}
+
+      {/* Ring Boost Notification Banner */}
+      {hud.ringBoostTimer > 0 &&
+        hud.justGuardBannerTimer <= 0 &&
+        hud.gameState === 'PLAYING' && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 text-center pointer-events-none">
+            <div
+              className="px-4 py-1 border border-amber-300/60 text-xs font-bold tracking-[0.26em] text-amber-200 uppercase"
+              style={{ backgroundColor: 'rgba(11, 20, 38, 0.85)' }}
+            >
+              RING BOOST · STAMINA FULL
+            </div>
+          </div>
+        )}
 
       {/* Left Flight Instrument: SPD */}
       <div
@@ -263,8 +512,8 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
         </div>
       </div>
 
-      {/* Bottom Center Vital Gauges (HP / MP / ST) & Maneuver Status */}
-      <div className="fixed bottom-5 left-1/2 -translate-x-1/2 w-[356px] max-w-[92vw] flex flex-col gap-1.5">
+      {/* Bottom Center Vital Gauges (HP / MP / ST) + 4-Spell Ability Deck */}
+      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[420px] max-w-[94vw] flex flex-col gap-1.5">
         {hud.gameState === 'PLAYING' && !hud.pointerLocked && (
           <div className="flex justify-center pointer-events-auto">
             <button
@@ -283,7 +532,7 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
         )}
 
         <div
-          className="px-4 py-3 border border-amber-200/35 flex flex-col gap-2"
+          className="px-4 py-2.5 border border-amber-200/35 flex flex-col gap-1.5"
           style={{ backgroundColor: 'rgba(11, 20, 38, 0.84)' }}
         >
           {/* HP Bar */}
@@ -343,22 +592,136 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
             </span>
           </div>
 
-          {/* Integrated Live Flight Maneuver Status Row */}
-          <div className="pt-2 mt-0.5 border-t border-slate-600/45 flex items-center justify-between text-[11px] tracking-wider text-slate-300 tabular-nums">
+          {/* 4-Spell Ability Deck */}
+          <div className="pt-2 mt-0.5 border-t border-slate-600/45 grid grid-cols-4 gap-1.5 text-[10px] tabular-nums">
+            {/* 1. Magic Bolt */}
+            <div
+              className={`px-2 py-1.5 border flex flex-col justify-between ${
+                boltReady
+                  ? 'border-sky-300/55 text-slate-100'
+                  : 'border-slate-700/70 text-slate-500'
+              }`}
+              style={{ backgroundColor: 'rgba(15, 28, 52, 0.72)' }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono font-bold text-sky-300">LMB</span>
+                <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <path d="M2 14 L14 2 M9 2 L14 2 L14 7" />
+                </svg>
+              </div>
+              <div className="mt-1 font-semibold tracking-wide truncate">Bolt</div>
+              <div className="text-[9px] text-slate-400">4 MP</div>
+            </div>
+
+            {/* 2. Homing Missiles */}
+            <div
+              className={`px-2 py-1.5 border flex flex-col justify-between ${
+                homingReady
+                  ? 'border-violet-300/60 text-slate-100'
+                  : 'border-slate-700/70 text-slate-500'
+              }`}
+              style={{ backgroundColor: 'rgba(15, 28, 52, 0.72)' }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono font-bold text-violet-300">F/1</span>
+                <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5" />
+                  <circle cx="8" cy="8" r="1.5" fill="currentColor" />
+                </svg>
+              </div>
+              <div className="mt-1 font-semibold tracking-wide truncate">Homing</div>
+              <div className="text-[9px] font-mono text-violet-200/90">
+                {hud.homingCooldown > 0.05
+                  ? `${hud.homingCooldown.toFixed(1)}s`
+                  : '24 MP'}
+              </div>
+            </div>
+
+            {/* 3. Starlight Lance */}
+            <div
+              className={`px-2 py-1.5 border flex flex-col justify-between ${
+                hud.lanceChargeProgress > 0
+                  ? 'border-amber-300 text-amber-100'
+                  : lanceReady
+                    ? 'border-amber-300/55 text-slate-100'
+                    : 'border-slate-700/70 text-slate-500'
+              }`}
+              style={{ backgroundColor: 'rgba(15, 28, 52, 0.72)' }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono font-bold text-amber-300">R/2</span>
+                <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <path d="M1 8 L15 8 M11 4 L15 8 L11 12" />
+                </svg>
+              </div>
+              <div className="mt-1 font-semibold tracking-wide truncate">Lance</div>
+              <div className="text-[9px] font-mono text-amber-200/90">
+                {hud.lanceChargeProgress > 0
+                  ? `${Math.round(hud.lanceChargeProgress * 100)}%`
+                  : hud.lanceCooldown > 0.05
+                    ? `${hud.lanceCooldown.toFixed(1)}s`
+                    : '38 MP'}
+              </div>
+            </div>
+
+            {/* 4. Aegis Barrier */}
+            <div
+              className={`px-2 py-1.5 border flex flex-col justify-between ${
+                hud.barrierActive
+                  ? 'border-cyan-300 text-cyan-100'
+                  : barrierReady
+                    ? 'border-cyan-300/55 text-slate-100'
+                    : 'border-slate-700/70 text-slate-500'
+              }`}
+              style={{ backgroundColor: 'rgba(15, 28, 52, 0.72)' }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono font-bold text-cyan-300">RMB</span>
+                <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <path d="M8 2 L13 4.5 L12 10.5 L8 14 L4 10.5 L3 4.5 Z" />
+                </svg>
+              </div>
+              <div className="mt-1 font-semibold tracking-wide truncate">
+                {hud.barrierActive ? 'GUARD' : 'Barrier'}
+              </div>
+              <div className="text-[9px] font-mono text-cyan-200/90">
+                {hud.barrierActive
+                  ? hud.barrierJustGuardWindow
+                    ? 'JUST!'
+                    : 'ACTIVE'
+                  : hud.barrierCooldown > 0.05
+                    ? `${hud.barrierCooldown.toFixed(1)}s`
+                    : '8 MP'}
+              </div>
+            </div>
+          </div>
+
+          {/* Compact Maneuver & Lock Strip */}
+          <div className="pt-1.5 border-t border-slate-700/60 flex items-center justify-between text-[10px] tracking-wider text-slate-300 tabular-nums">
             <span>
-              [Shift] Boost{' '}
+              [Shift]{' '}
               <strong className={hud.isBoosting ? 'text-amber-300' : 'text-slate-100'}>
-                {hud.isBoosting ? 'ACTIVE' : 'READY'}
+                {hud.isBoosting ? 'BOOST' : 'Ready'}
               </strong>
             </span>
             <span>
-              [Q/E] Barrel Roll{' '}
+              [Q/E]{' '}
               <strong className={rollReady ? 'text-sky-300' : 'text-amber-300'}>
                 {hud.isRolling
                   ? 'EVADE'
                   : hud.rollCooldownRemaining > 0.01
                     ? `${hud.rollCooldownRemaining.toFixed(1)}s`
-                    : 'READY'}
+                    : 'Roll'}
+              </strong>
+            </span>
+            <span>
+              [Tab]{' '}
+              <strong
+                className={
+                  hud.hardLockEnemyId !== null ? 'text-amber-300' : 'text-slate-200'
+                }
+              >
+                {hud.hardLockEnemyId !== null ? 'LOCKED' : 'Lock'}
               </strong>
             </span>
           </div>
