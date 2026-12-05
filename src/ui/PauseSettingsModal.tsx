@@ -65,6 +65,30 @@ export function PauseSettingsModal({
             />
           </div>
 
+          {/* Master Volume (0% - 100%) */}
+          <div>
+            <div className="flex items-center justify-between text-sm mb-2">
+              <label htmlFor="master-volume-slider" className="text-slate-200 font-medium">
+                Master Volume
+              </label>
+              <span className="font-mono text-sky-300 tabular-nums">
+                {Math.round(settings.masterVolume * 100)}%
+              </span>
+            </div>
+            <input
+              id="master-volume-slider"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={settings.masterVolume}
+              onChange={(e) =>
+                onUpdateSettings({ masterVolume: parseFloat(e.target.value) })
+              }
+              className="w-full accent-sky-400 cursor-pointer"
+            />
+          </div>
+
           {/* Invert Y-Axis */}
           <div className="flex items-center justify-between">
             <span className="text-sm text-slate-200 font-medium">

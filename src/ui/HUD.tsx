@@ -91,13 +91,13 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
         </svg>
       )}
 
-      {/* Damage Vignette Flash */}
+      {/* Damage Vignette Flash (0.25s smooth decay) */}
       {hud.damageFlashTimer > 0 && (
         <div
           className="fixed inset-0 pointer-events-none"
           style={{
-            boxShadow: `inset 0 0 90px rgba(239, 68, 68, ${Math.min(0.75, hud.damageFlashTimer * 2.1)})`,
-            border: '2px solid rgba(248, 113, 113, 0.7)',
+            boxShadow: `inset 0 0 96px rgba(239, 68, 68, ${Math.min(1, hud.damageFlashTimer / 0.25) * 0.72})`,
+            border: `3px solid rgba(248, 113, 113, ${Math.min(1, hud.damageFlashTimer / 0.25) * 0.8})`,
           }}
         />
       )}

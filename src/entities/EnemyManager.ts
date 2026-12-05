@@ -79,6 +79,7 @@ export interface EnemyAttackCallbacks {
     launchDelay: number;
   }) => void;
   fireBossAstralCannon: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  onEnemyTelegraph?: (isBoss: boolean) => void;
 }
 
 export interface EnemyDamageResult {
@@ -334,11 +335,22 @@ export class EnemyManager {
           : enemy.archetype === 'SNIPER'
             ? WORLD_COLORS.SNIPER_ACCENT
             : WORLD_COLORS.SCOUT_ACCENT,
-        enemy.archetype === 'BOSS' ? 48 : 24,
-        enemy.archetype === 'BOSS' ? 42 : 28,
-        enemy.archetype === 'BOSS' ? 2.0 : 1.15,
-        0.65,
+        enemy.archetype === 'BOSS' ? 40 : 24,
+        enemy.archetype === 'BOSS' ? 44 : 28,
+        enemy.archetype === 'BOSS' ? 2.1 : 1.15,
+        enemy.archetype === 'BOSS' ? 0.78 : 0.6,
       );
+      if (enemy.archetype === 'BOSS') {
+        this.pools.spawnMagicCircle(
+          enemy.position,
+          enemy.rig.root.quaternion,
+          WORLD_COLORS.BOSS_GOLD,
+          3.5,
+          24,
+          0.75,
+          4.0,
+        );
+      }
       return {
         hit: true,
         killed: true,
@@ -576,6 +588,9 @@ export class EnemyManager {
           if (canAttack) {
             if (e.archetype !== 'BOSS') activeAttackers++;
             this.beginTelegraph(e, playerPos);
+            if (e.archetype === 'SNIPER' || e.archetype === 'BOSS') {
+              callbacks.onEnemyTelegraph?.(e.archetype === 'BOSS');
+            }
           }
         }
       }

@@ -26,6 +26,7 @@ import { WorldBuilder } from '../world/WorldBuilder';
 import { TargetOverlayRenderer } from '../ui/TargetOverlayRenderer';
 import { InputManager } from './InputManager';
 import { PoolManager } from './PoolManager';
+import { SoundEngine } from './SoundEngine';
 import { buildResultSummary } from './combatRules';
 
 function detectSoftwareWebGL(): boolean {
@@ -54,6 +55,7 @@ export class GameEngine {
   private readonly enemies: EnemyManager;
   private readonly projectiles: ProjectileSystem;
   private readonly targetOverlay: TargetOverlayRenderer;
+  private readonly sound: SoundEngine;
   private readonly input: InputManager;
   private readonly onHudUpdate: (snapshot: HudSnapshot) => void;
   private readonly isSoftwareGl: boolean;
@@ -63,7 +65,9 @@ export class GameEngine {
   private pausedFromState: GameState = 'PLAYING';
   private timeScale = 1.0;
   private hitStopTimer = 0;
+  private pendingBossVictory = false;
   private countdownTimer = 0;
+  private lastCountdownStep = 0;
   private flyBannerTimer = 0;
   private waveClearTimer = 0;
   private titleOrbitAngle = 0.35;
@@ -141,11 +145,12 @@ export class GameEngine {
       this.settings.quality,
     );
     this.pools = new PoolManager(this.scene, this.settings.quality);
-    this.player = new PlayerController(this.scene);
+    this.player = new PlayerController(this.scene, this.settings.quality);
     this.enemies = new EnemyManager(this.scene, this.pools);
     this.enemies.setDifficulty(this.settings.difficulty);
     this.projectiles = new ProjectileSystem(this.scene, this.pools);
     this.targetOverlay = new TargetOverlayRenderer(this.container);
+    this.sound = new SoundEngine(this.settings.masterVolume);
 
     this.input = new InputManager(canvas, {
       onPointerLockChange: this.handlePointerLockChange,
@@ -182,10 +187,14 @@ export class GameEngine {
 
   public startFlight(): void {
     if (this.isDisposed) return;
+    this.sound.unlock();
+    this.sound.setMuted(false);
     this.resetCombatSession();
     this.countdownTimer = LOOP_CONFIG.COUNTDOWN_DURATION;
+    this.lastCountdownStep = Math.ceil(this.countdownTimer);
     this.flyBannerTimer = 0;
     this.setState('COUNTDOWN');
+    this.sound.playCountdownTick(false);
     this.player.snapCameraRig(this.camera);
     this.input.requestPointerLock();
     this.renderer.domElement.focus();
@@ -195,6 +204,7 @@ export class GameEngine {
     if (this.isDisposed) return;
     this.resetCombatSession();
     this.countdownTimer = 0;
+    this.lastCountdownStep = 0;
     this.flyBannerTimer = 0;
     this.setState('PLAYING');
     this.player.snapCameraRig(this.camera);
@@ -212,6 +222,7 @@ export class GameEngine {
     this.pausedFromState = this.state;
     this.input.clearState();
     this.input.exitPointerLock();
+    this.sound.setMuted(true);
     this.setState('PAUSED');
   }
 
@@ -219,6 +230,8 @@ export class GameEngine {
     if (this.state !== 'PAUSED') return;
     this.input.clearState();
     this.hadPointerLockInPlay = false;
+    this.sound.unlock();
+    this.sound.setMuted(false);
     this.setState(this.pausedFromState);
     this.input.requestPointerLock();
     this.renderer.domElement.focus();
@@ -227,13 +240,18 @@ export class GameEngine {
   public returnToTitle(): void {
     this.input.clearState();
     this.input.exitPointerLock();
+    this.sound.stopLanceCharge();
+    this.sound.setMuted(false);
+    this.sound.updateWind(0, false, false);
     this.player.resetToSpawn();
     this.enemies.clearAll();
     this.projectiles.clearAll();
     this.pools.clearAll();
     this.countdownTimer = 0;
+    this.lastCountdownStep = 0;
     this.flyBannerTimer = 0;
     this.waveClearTimer = 0;
+    this.pendingBossVictory = false;
     this.timeScale = 1.0;
     this.hadPointerLockInPlay = false;
     this.resultSummary = null;
@@ -253,9 +271,13 @@ export class GameEngine {
         !this.isSoftwareGl && this.settings.quality === 'HIGH';
       this.world.setQuality(this.settings.quality);
       this.pools.setQuality(this.settings.quality);
+      this.player.setQuality(this.settings.quality);
     }
     if (partial.difficulty) {
       this.enemies.setDifficulty(this.settings.difficulty);
+    }
+    if (typeof partial.masterVolume === 'number') {
+      this.sound.setMasterVolume(this.settings.masterVolume);
     }
   }
 
@@ -289,6 +311,7 @@ export class GameEngine {
 
     this.input.exitPointerLock();
     this.input.dispose();
+    this.sound.dispose();
     this.targetOverlay.dispose();
     this.projectiles.dispose();
     this.enemies.dispose();
@@ -303,6 +326,7 @@ export class GameEngine {
   }
 
   private resetCombatSession(): void {
+    this.sound.stopLanceCharge();
     this.player.resetToSpawn();
     this.input.clearState();
     this.projectiles.clearAll();
@@ -310,6 +334,7 @@ export class GameEngine {
     this.hadPointerLockInPlay = false;
     this.timeScale = 1.0;
     this.hitStopTimer = 0;
+    this.pendingBossVictory = false;
     this.waveClearTimer = 0;
     this.currentWave = 1;
     this.combatScore = 0;
@@ -406,13 +431,17 @@ export class GameEngine {
   };
 
   private readonly handleVisibilityChange = (): void => {
-    if (
-      document.hidden &&
-      (this.state === 'PLAYING' ||
+    if (document.hidden) {
+      this.sound.setMuted(true);
+      if (
+        this.state === 'PLAYING' ||
         this.state === 'COUNTDOWN' ||
-        this.state === 'WAVE_CLEAR')
-    ) {
-      this.pauseGame();
+        this.state === 'WAVE_CLEAR'
+      ) {
+        this.pauseGame();
+      }
+    } else if (this.state !== 'PAUSED') {
+      this.sound.setMuted(false);
     }
   };
 
@@ -489,6 +518,10 @@ export class GameEngine {
     // 2. Hitstop handling (real-time timers tick, simulation pauses)
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - clampedRawDt);
+      if (this.hitStopTimer <= 0 && this.pendingBossVictory && this.state === 'PLAYING') {
+        this.pendingBossVictory = false;
+        this.triggerEndState(true);
+      }
     } else {
       this.stepSimulation(dt, clampedRawDt);
     }
@@ -512,6 +545,7 @@ export class GameEngine {
   private readonly combatEvents: ProjectileCombatEvents = {
     onEnemyDamaged: (enemyId, damage, stunSec) => {
       this.hitMarkerTimer = MAGIC_CONFIG.HIT_MARKER_DURATION;
+      this.sound.playHit();
       const result = this.enemies.applyDamage(enemyId, damage, stunSec);
       if (!result) return;
 
@@ -526,27 +560,32 @@ export class GameEngine {
         this.comboTimer = SCORE_CONFIG.COMBO_WINDOW_SEC;
         const comboMult = 1 + Math.min(this.combo - 1, 8) * 0.1;
         this.combatScore += Math.round(result.scoreValue * comboMult);
-        this.hitStopTimer = Math.max(this.hitStopTimer, result.isBoss ? 0.08 : 0.035);
-        this.player.addCameraShake(result.isBoss ? 0.65 : 0.3);
+        this.sound.playEnemyDefeat(result.isBoss);
 
         if (this.hardLockEnemyId === enemyId) {
           this.hardLockEnemyId = null;
         }
 
-        // Boss defeat immediately wins Wave 4!
         if (result.isBoss && this.state === 'PLAYING') {
-          this.triggerEndState(true);
+          // Dramatic 0.14s boss-kill hitstop + 0.65 camera shake before transitioning to VICTORY
+          this.hitStopTimer = Math.max(this.hitStopTimer, 0.14);
+          this.player.addCameraShake(0.65);
+          this.pendingBossVictory = true;
+        } else {
+          this.hitStopTimer = Math.max(this.hitStopTimer, 0.03);
+          this.player.addCameraShake(0.22);
         }
       }
     },
     onPlayerDamaged: (damage, guarded) => {
       if (this.state !== 'PLAYING') return;
-      this.damageFlashTimer = guarded ? 0.14 : 0.32;
+      this.damageFlashTimer = guarded ? 0.12 : 0.25;
+      this.sound.playPlayerDamage(guarded);
       if (!guarded) {
         this.combo = 0;
         this.comboTimer = 0;
       }
-      const defeated = this.player.takeDamage(damage);
+      const defeated = this.player.takeDamage(damage, guarded);
       if (defeated) {
         this.triggerEndState(false);
       }
@@ -557,6 +596,18 @@ export class GameEngine {
       this.justGuardBannerTimer = MAGIC_CONFIG.JUST_GUARD_BANNER_DURATION;
       this.hitStopTimer = Math.max(this.hitStopTimer, MAGIC_CONFIG.JUST_GUARD_HITSTOP);
       this.player.onJustGuardSuccess();
+      this.sound.playJustGuard();
+      // Golden shockwave ring VFX around player on Just Guard
+      this.pools.spawnMagicCircle(
+        this.player.position,
+        this.player.getOrientation(),
+        0xfef08a,
+        2.2,
+        13.5,
+        0.48,
+        5.5,
+      );
+      this.pools.spawnExplosion(this.player.position, 0xfef08a, 16, 26, 1.15, 0.42);
     },
   };
 
@@ -581,10 +632,12 @@ export class GameEngine {
       this.updateTitleCamera();
       this.player.updateHover(dt);
       this.world.update(dt);
+      this.sound.updateWind(0, false, false);
       return;
     }
 
     if (this.state === 'PAUSED') {
+      this.sound.updateWind(0, false, false);
       return;
     }
 
@@ -594,9 +647,19 @@ export class GameEngine {
       this.pools.updateVFX(dt);
       this.world.update(dt);
       this.updateEnemyHudProjections();
+      this.sound.updateWind(6, false, true);
+
+      const nextStep = Math.ceil(this.countdownTimer);
+      if (nextStep > 0 && nextStep < this.lastCountdownStep) {
+        this.lastCountdownStep = nextStep;
+        this.sound.playCountdownTick(false);
+      }
+
       if (this.countdownTimer <= 0) {
         this.countdownTimer = 0;
+        this.lastCountdownStep = 0;
         this.flyBannerTimer = LOOP_CONFIG.FLY_BANNER_DURATION;
+        this.sound.playCountdownTick(true);
         this.setState('PLAYING');
       }
       return;
@@ -607,6 +670,7 @@ export class GameEngine {
       this.player.updateHover(dt, this.camera);
       this.pools.updateVFX(dt);
       this.world.update(dt);
+      this.sound.updateWind(0, false, false);
       return;
     }
 
@@ -634,18 +698,45 @@ export class GameEngine {
       inputFrame,
       this.settings,
       this.world.getStoneRings(),
-      (ringId) => this.world.notifyRingPassed(ringId),
+      (ringId) => {
+        this.world.notifyRingPassed(ringId);
+        this.sound.playRingBoost();
+        // Radiant burst VFX around player & arcane stone ring on pass-through
+        this.pools.spawnExplosion(
+          this.player.position,
+          0xfbbf24,
+          24,
+          34,
+          1.25,
+          0.55,
+        );
+        this.pools.spawnMagicCircle(
+          this.player.position,
+          this.player.getOrientation(),
+          0xfbbf24,
+          2.5,
+          15.0,
+          0.5,
+          4.2,
+        );
+      },
       this.camera,
       activeLockEnemy,
       this.pools,
       {
         onFireBolt: (origin, direction) => {
           this.projectiles.spawnPlayerBolt(origin, direction);
+          this.sound.playBolt();
         },
         onFireHoming: (origin, fwd, right, up, targetId) => {
           this.projectiles.spawnPlayerHomingSalvo(origin, fwd, right, up, targetId);
+          this.sound.playHomingSalvo();
+        },
+        onLanceChargeStart: () => {
+          this.sound.playLanceCharge(MAGIC_CONFIG.LANCE_CHARGE_TIME);
         },
         onFireLance: (origin, direction) => {
+          this.sound.playLanceFire();
           const hits = this.projectiles.fireStarlightLance(
             origin,
             direction,
@@ -653,11 +744,22 @@ export class GameEngine {
             this.combatEvents,
           );
           if (hits > 0) {
-            this.hitStopTimer = Math.max(this.hitStopTimer, 0.045);
+            this.hitStopTimer = Math.max(this.hitStopTimer, 0.05);
+            this.player.addCameraShake(0.35);
           }
+        },
+        onBarrierOpen: () => {
+          this.sound.playBarrierOpen();
+        },
+        onBarrelRoll: () => {
+          this.sound.playBarrelRoll();
         },
       },
     );
+
+    // Update speed-reactive wind ambience
+    const playerTelemetry = this.player.getTelemetry();
+    this.sound.updateWind(playerTelemetry.speed, playerTelemetry.isBoosting, true);
 
     // 5. Enemy AI
     if (this.state === 'PLAYING') {
@@ -666,6 +768,7 @@ export class GameEngine {
           this.projectiles.spawnEnemyProjectile(params);
         },
         fireBossAstralCannon: (origin, direction) => {
+          this.sound.playLanceFire();
           this.projectiles.fireBossAstralCannon(
             origin,
             direction,
@@ -676,6 +779,9 @@ export class GameEngine {
             this.player.getBarrierElapsed(),
             this.combatEvents,
           );
+        },
+        onEnemyTelegraph: (isBoss) => {
+          this.sound.playEnemyTelegraph(isBoss);
         },
       });
     }
@@ -782,6 +888,8 @@ export class GameEngine {
     this.timeScale = LOOP_CONFIG.END_SLOWMO_SCALE;
     this.input.clearState();
     this.input.exitPointerLock();
+    this.sound.stopLanceCharge();
+    this.sound.updateWind(0, false, false);
     this.hadPointerLockInPlay = false;
     this.projectiles.clearAll();
     if (victory) {

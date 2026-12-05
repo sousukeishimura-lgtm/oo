@@ -37,6 +37,7 @@ import {
   createPlayerWitchModel,
   disposeObjectHierarchy,
 } from '../world/ProceduralModels';
+import { BroomTrail } from '../world/BroomTrail';
 import type { EnemyEntity } from './EnemyManager';
 import {
   applyArenaBoundary,
@@ -89,12 +90,16 @@ export interface PlayerSpellCallbacks {
     targetEnemyId: number | null,
   ) => void;
   onFireLance: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  onLanceChargeStart?: () => void;
+  onBarrierOpen?: () => void;
+  onBarrelRoll?: () => void;
 }
 
 export class PlayerController {
   private readonly scene: THREE.Scene;
   private readonly rig: PlayerModelRig;
   private readonly barrierRig: BarrierRig;
+  private readonly broomTrail: BroomTrail;
   private readonly lanceChargeMesh: THREE.Mesh;
   private readonly lanceChargeMat: THREE.MeshBasicMaterial;
 
@@ -110,6 +115,7 @@ export class PlayerController {
   private readonly rollVelocity = new THREE.Vector3();
   private readonly muzzlePos = new THREE.Vector3();
   private readonly aimDir = new THREE.Vector3(0, 0, -1);
+  private readonly broomTailPos = new THREE.Vector3();
 
   // Camera follow state
   private readonly cameraPos = new THREE.Vector3();
@@ -188,7 +194,7 @@ export class PlayerController {
     reticleSpread: 0,
   };
 
-  public constructor(scene: THREE.Scene) {
+  public constructor(scene: THREE.Scene, quality: GameSettings['quality'] = 'HIGH') {
     this.scene = scene;
     this.rig = createPlayerWitchModel();
     this.scene.add(this.rig.root);
@@ -196,6 +202,9 @@ export class PlayerController {
     // Attach Aegis Barrier visual shell (radius 3.2m) to player root
     this.barrierRig = createAegisBarrierRig(MAGIC_CONFIG.BARRIER_RADIUS);
     this.rig.root.add(this.barrierRig.group);
+
+    // Zero-GC 20-segment camera-facing billboard Broom Ribbon Trail
+    this.broomTrail = new BroomTrail(this.scene, quality);
 
     // Attach Starlight Lance casting circle directly ahead of staff
     const chargeTex = createMagicCircleTexture('#7dd3fc', '#fef08a');
@@ -216,6 +225,14 @@ export class PlayerController {
     this.rig.root.add(this.lanceChargeMesh);
 
     this.resetToSpawn();
+  }
+
+  public setQuality(quality: GameSettings['quality']): void {
+    this.broomTrail.setQuality(quality);
+  }
+
+  public getOrientation(): THREE.Quaternion {
+    return this.orientation;
   }
 
   public resetToSpawn(): void {
@@ -258,6 +275,8 @@ export class PlayerController {
 
     this.updateOrientationVectors();
     this.syncModelTransform(0, 0);
+    this.computeBroomTailPos(this.broomTailPos);
+    this.broomTrail.reset(this.broomTailPos);
     this.snapCameraRig();
   }
 
@@ -294,10 +313,10 @@ export class PlayerController {
     return this.hp;
   }
 
-  public takeDamage(amount: number): boolean {
+  public takeDamage(amount: number, guarded = false): boolean {
     if (amount <= 0) return false;
     this.hp = Math.max(0, this.hp - amount);
-    this.addCameraShake(amount >= 15 ? 0.52 : 0.28);
+    this.addCameraShake(guarded ? 0.18 : 0.38);
     return this.hp <= 0;
   }
 
@@ -327,6 +346,8 @@ export class PlayerController {
 
     if (camera) {
       this.updateCamera(dt, camera, 0);
+      this.computeBroomTailPos(this.broomTailPos);
+      this.broomTrail.update(dt, this.broomTailPos, camera.position, 0, false);
     }
   }
 
@@ -382,6 +403,7 @@ export class PlayerController {
       this.rollCooldown = FLIGHT_CONFIG.ROLL_COOLDOWN;
       this.rollVelocity.copy(this.rightDir);
       this.addCameraShake(0.26);
+      spellCallbacks.onBarrelRoll?.();
     }
 
     // 4. Boost & Stamina Consumption
@@ -549,6 +571,14 @@ export class PlayerController {
 
     this.syncModelTransform(dt, speed);
     this.updateCamera(dt, camera, speed);
+    this.computeBroomTailPos(this.broomTailPos);
+    this.broomTrail.update(
+      dt,
+      this.broomTailPos,
+      camera.position,
+      speed,
+      this.isBoosting || this.ringBoostTimer > 0,
+    );
   }
 
   private updateSpells(
@@ -576,6 +606,7 @@ export class PlayerController {
           this.mpRegenDelay = RESOURCE_CONFIG.MP_REGEN_DELAY;
           this.barrierActive = true;
           this.barrierElapsed = 0;
+          callbacks.onBarrierOpen?.();
         }
       } else {
         this.barrierElapsed += dt;
@@ -614,6 +645,7 @@ export class PlayerController {
       this.mp -= MAGIC_CONFIG.LANCE_MP_COST;
       this.mpRegenDelay = RESOURCE_CONFIG.MP_REGEN_DELAY;
       this.lanceChargeTimer = MAGIC_CONFIG.LANCE_CHARGE_TIME;
+      callbacks.onLanceChargeStart?.();
     }
 
     if (this.lanceChargeTimer > 0) {
@@ -632,7 +664,7 @@ export class PlayerController {
         this.lanceChargeMesh.visible = false;
         this.lanceCooldown = MAGIC_CONFIG.LANCE_COOLDOWN;
         this.reticleSpread = 1.4;
-        this.addCameraShake(0.46);
+        this.addCameraShake(0.22);
 
         // Aim straight along reticle (with slight assist toward locked target if nearly aligned)
         this.computeAimDirection(lockedEnemy, false, MAGIC_CONFIG.BOLT_SOFT_LOCK_MAX_ANGLE_RAD);
@@ -780,8 +812,16 @@ export class PlayerController {
   }
 
   public dispose(): void {
+    this.broomTrail.dispose();
     disposeObjectHierarchy(this.rig.root);
     this.scene.remove(this.rig.root);
+  }
+
+  private computeBroomTailPos(out: THREE.Vector3): void {
+    out
+      .copy(this.position)
+      .addScaledVector(this.forwardDir, -2.25)
+      .addScaledVector(this.upDir, -0.28);
   }
 
   private updateOrientationVectors(): void {
