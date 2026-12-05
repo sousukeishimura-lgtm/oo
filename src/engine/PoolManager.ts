@@ -1,14 +1,6 @@
 import * as THREE from 'three';
 import { POOL_LIMITS } from '../config/constants';
-import {
-  _tmpColor1,
-  _tmpMat1,
-  _tmpQuat1,
-  _tmpVec1,
-  _tmpVec2,
-  _tmpVec3,
-  WORLD_UP,
-} from './MathUtils';
+import { WORLD_UP } from './MathUtils';
 import { createMagicCircleTexture } from '../world/ProceduralModels';
 import type { QualityPreset } from '../types/game';
 
@@ -84,6 +76,14 @@ export class PoolManager {
   private readonly warningLasers: WarningLaserSlot[] = [];
   private readonly sharedLaserGeo: THREE.CylinderGeometry;
 
+  // Class-private scratch objects (prevents aliasing with caller's _tmpVec* / _tmpQuat*)
+  private readonly scratchVec1 = new THREE.Vector3();
+  private readonly scratchVec2 = new THREE.Vector3();
+  private readonly scratchVec3 = new THREE.Vector3();
+  private readonly scratchQuat = new THREE.Quaternion();
+  private readonly scratchMat = new THREE.Matrix4();
+  private readonly scratchColor = new THREE.Color();
+
   public constructor(scene: THREE.Scene, quality: QualityPreset) {
     this.scene = scene;
     this.quality = quality;
@@ -106,7 +106,7 @@ export class PoolManager {
     );
     this.particleMesh.frustumCulled = false;
 
-    _tmpMat1.makeScale(0, 0, 0);
+    this.scratchMat.makeScale(0, 0, 0);
     for (let i = 0; i < POOL_LIMITS.PARTICLES; i++) {
       this.particles.push({
         active: false,
@@ -123,8 +123,8 @@ export class PoolManager {
         rot: 0,
         colorHex: 0xffffff,
       });
-      this.particleMesh.setMatrixAt(i, _tmpMat1);
-      this.particleMesh.setColorAt(i, _tmpColor1.setHex(0xffffff));
+      this.particleMesh.setMatrixAt(i, this.scratchMat);
+      this.particleMesh.setColorAt(i, this.scratchColor.setHex(0xffffff));
     }
     this.particleMesh.instanceMatrix.needsUpdate = true;
     if (this.particleMesh.instanceColor) {
@@ -219,10 +219,10 @@ export class PoolManager {
   }
 
   public clearAll(): void {
-    _tmpMat1.makeScale(0, 0, 0);
+    this.scratchMat.makeScale(0, 0, 0);
     for (let i = 0; i < this.particles.length; i++) {
       this.particles[i].active = false;
-      this.particleMesh.setMatrixAt(i, _tmpMat1);
+      this.particleMesh.setMatrixAt(i, this.scratchMat);
     }
     this.particleMesh.instanceMatrix.needsUpdate = true;
 
@@ -277,7 +277,7 @@ export class PoolManager {
 
       this.particleMesh.setColorAt(
         (this.particleCursor - 1 + POOL_LIMITS.PARTICLES) % POOL_LIMITS.PARTICLES,
-        _tmpColor1.setHex(colorHex),
+        this.scratchColor.setHex(colorHex),
       );
     }
     if (this.particleMesh.instanceColor) {
@@ -322,26 +322,26 @@ export class PoolManager {
     const slot = this.beams[this.beamCursor];
     this.beamCursor = (this.beamCursor + 1) % POOL_LIMITS.BEAMS;
 
-    _tmpVec1.copy(end).sub(start);
-    const length = Math.max(_tmpVec1.length(), 0.1);
-    _tmpVec2.copy(_tmpVec1).divideScalar(length);
-    _tmpVec3.copy(start).addScaledVector(_tmpVec2, length * 0.5);
-    _tmpQuat1.setFromUnitVectors(WORLD_UP, _tmpVec2);
+    this.scratchVec1.copy(end).sub(start);
+    const length = Math.max(this.scratchVec1.length(), 0.1);
+    this.scratchVec2.copy(this.scratchVec1).divideScalar(length);
+    this.scratchVec3.copy(start).addScaledVector(this.scratchVec2, length * 0.5);
+    this.scratchQuat.setFromUnitVectors(WORLD_UP, this.scratchVec2);
 
     slot.active = true;
     slot.age = 0;
     slot.lifetime = lifetime;
     slot.baseRadius = radius;
 
-    slot.coreMesh.position.copy(_tmpVec3);
-    slot.coreMesh.quaternion.copy(_tmpQuat1);
+    slot.coreMesh.position.copy(this.scratchVec3);
+    slot.coreMesh.quaternion.copy(this.scratchQuat);
     slot.coreMesh.scale.set(radius * 0.48, length, radius * 0.48);
     slot.coreMaterial.color.setHex(coreColorHex);
     slot.coreMaterial.opacity = 0.95;
     slot.coreMesh.visible = true;
 
-    slot.auraMesh.position.copy(_tmpVec3);
-    slot.auraMesh.quaternion.copy(_tmpQuat1);
+    slot.auraMesh.position.copy(this.scratchVec3);
+    slot.auraMesh.quaternion.copy(this.scratchQuat);
     slot.auraMesh.scale.set(radius, length, radius);
     slot.auraMaterial.color.setHex(auraColorHex);
     slot.auraMaterial.opacity = 0.5;
@@ -370,14 +370,14 @@ export class PoolManager {
     const slot = this.warningLasers[handle];
     if (!slot.active) return;
 
-    _tmpVec1.copy(end).sub(start);
-    const length = Math.max(_tmpVec1.length(), 0.1);
-    _tmpVec2.copy(_tmpVec1).divideScalar(length);
-    _tmpVec3.copy(start).addScaledVector(_tmpVec2, length * 0.5);
-    _tmpQuat1.setFromUnitVectors(WORLD_UP, _tmpVec2);
+    this.scratchVec1.copy(end).sub(start);
+    const length = Math.max(this.scratchVec1.length(), 0.1);
+    this.scratchVec2.copy(this.scratchVec1).divideScalar(length);
+    this.scratchVec3.copy(start).addScaledVector(this.scratchVec2, length * 0.5);
+    this.scratchQuat.setFromUnitVectors(WORLD_UP, this.scratchVec2);
 
-    slot.mesh.position.copy(_tmpVec3);
-    slot.mesh.quaternion.copy(_tmpQuat1);
+    slot.mesh.position.copy(this.scratchVec3);
+    slot.mesh.quaternion.copy(this.scratchQuat);
     slot.mesh.scale.set(thickness, length, thickness);
     slot.material.color.setHex(colorHex);
     slot.mesh.visible = true;
@@ -399,8 +399,8 @@ export class PoolManager {
       p.age += dt;
       if (p.age >= p.lifetime) {
         p.active = false;
-        _tmpMat1.makeScale(0, 0, 0);
-        this.particleMesh.setMatrixAt(i, _tmpMat1);
+        this.scratchMat.makeScale(0, 0, 0);
+        this.particleMesh.setMatrixAt(i, this.scratchMat);
         continue;
       }
       const drag = Math.exp(-3.2 * dt);
@@ -414,11 +414,11 @@ export class PoolManager {
 
       const t = p.age / p.lifetime;
       const s = p.baseScale * (1 - t);
-      _tmpVec1.set(p.x, p.y, p.z);
-      _tmpQuat1.setFromAxisAngle(WORLD_UP, p.rot);
-      _tmpVec2.set(s, s, s);
-      _tmpMat1.compose(_tmpVec1, _tmpQuat1, _tmpVec2);
-      this.particleMesh.setMatrixAt(i, _tmpMat1);
+      this.scratchVec1.set(p.x, p.y, p.z);
+      this.scratchQuat.setFromAxisAngle(WORLD_UP, p.rot);
+      this.scratchVec2.set(s, s, s);
+      this.scratchMat.compose(this.scratchVec1, this.scratchQuat, this.scratchVec2);
+      this.particleMesh.setMatrixAt(i, this.scratchMat);
     }
     if (particleMatrixDirty) {
       this.particleMesh.instanceMatrix.needsUpdate = true;

@@ -1,15 +1,38 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  RECORDS_STORAGE_KEY,
+  createEmptyRecord,
+  evaluateAndMergeRecord,
+  loadSavedRecords,
+  recordRunResult,
+  sanitizeGameRecords,
+} from '../config/recordsStorage';
+import type { StorageLike } from '../config/settingsStorage';
+import {
   buildResultSummary,
   computeRank,
   evaluateIncomingHit,
   selectSoftLockTarget,
 } from './combatRules';
 
+function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
+  const store = new Map<string, string>();
+  return {
+    store,
+    getItem(key: string): string | null {
+      return store.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      store.set(key, value);
+    },
+  };
+}
+
 describe('combatRules - evaluateIncomingHit', () => {
-  it('negates damage during invulnerability frames (barrel roll)', () => {
+  it('returns EVADED with 0 damage during invulnerability frames (barrel roll)', () => {
     const res = evaluateIncomingHit(25, true, false, 0, -1);
+    assert.equal(res.outcome, 'EVADED');
     assert.equal(res.finalDamage, 0);
   });
 
@@ -50,6 +73,7 @@ describe('combatRules - computeRank & buildResultSummary', () => {
   it('computes victory bonuses and total score accurately', () => {
     const summary = buildResultSummary({
       victory: true,
+      difficulty: 'HARD',
       combatScore: 8000,
       justGuardCount: 4, // 4 * 400 = 1600
       remainingHp: 85, // 85 * 20 = 1700
@@ -57,6 +81,7 @@ describe('combatRules - computeRank & buildResultSummary', () => {
       enemiesDefeated: 14,
       wavesCleared: 4,
     });
+    assert.equal(summary.difficulty, 'HARD');
     assert.equal(summary.justGuardBonus, 1600);
     assert.equal(summary.hpBonus, 1700);
     assert.equal(summary.timeBonus, 1800);
@@ -100,5 +125,107 @@ describe('combatRules - selectSoftLockTarget', () => {
       { id: 2, inFront: true, pixelDistFromCenter: 150, worldDistance: 80 },
     ]);
     assert.equal(targetId, null);
+  });
+
+  it('respects explicit count parameter for pre-allocated Zero-GC candidate pools', () => {
+    const pool = [
+      { id: 10, inFront: true, pixelDistFromCenter: 80, worldDistance: 120 },
+      { id: 99, inFront: true, pixelDistFromCenter: 5, worldDistance: 40 },
+    ];
+    assert.equal(selectSoftLockTarget(pool, 120, 280, 1), 10);
+  });
+});
+
+describe('recordsStorage - evaluateAndMergeRecord & difficulty isolation', () => {
+  it('never updates bestTimeSec, clearCount, or isNewBestTime on defeat', () => {
+    const empty = createEmptyRecord();
+    const defeatMerge = evaluateAndMergeRecord(empty, {
+      victory: false,
+      totalScore: 4200,
+      rank: 'C',
+      clearTimeSec: 18.5,
+    });
+    assert.equal(defeatMerge.record.bestScore, 4200);
+    assert.equal(defeatMerge.record.bestRank, 'C');
+    assert.equal(defeatMerge.record.bestTimeSec, null);
+    assert.equal(defeatMerge.record.clearCount, 0);
+    assert.equal(defeatMerge.isNewBestScore, true);
+    assert.equal(defeatMerge.isNewBestTime, false);
+  });
+
+  it('records first victory time safely from null and enforces faster-only updates + S>A>B>C rank order', () => {
+    const firstWin = evaluateAndMergeRecord(createEmptyRecord(), {
+      victory: true,
+      totalScore: 9800,
+      rank: 'A',
+      clearTimeSec: 142.4,
+    });
+    assert.equal(firstWin.record.bestTimeSec, 142.4);
+    assert.equal(firstWin.record.clearCount, 1);
+    assert.equal(firstWin.isNewBestTime, true);
+    assert.equal(firstWin.record.bestRank, 'A');
+
+    // Slower win with lower rank must NOT downgrade bestRank or bestTimeSec
+    const slowerWin = evaluateAndMergeRecord(firstWin.record, {
+      victory: true,
+      totalScore: 7200,
+      rank: 'B',
+      clearTimeSec: 165.0,
+    });
+    assert.equal(slowerWin.record.bestScore, 9800);
+    assert.equal(slowerWin.record.bestRank, 'A');
+    assert.equal(slowerWin.record.bestTimeSec, 142.4);
+    assert.equal(slowerWin.record.clearCount, 2);
+    assert.equal(slowerWin.isNewBestScore, false);
+    assert.equal(slowerWin.isNewBestTime, false);
+
+    // Faster S-rank win upgrades everything cleanly
+    const fastestWin = evaluateAndMergeRecord(slowerWin.record, {
+      victory: true,
+      totalScore: 13200,
+      rank: 'S',
+      clearTimeSec: 118.2,
+    });
+    assert.equal(fastestWin.record.bestScore, 13200);
+    assert.equal(fastestWin.record.bestRank, 'S');
+    assert.equal(fastestWin.record.bestTimeSec, 118.2);
+    assert.equal(fastestWin.record.clearCount, 3);
+    assert.equal(fastestWin.isNewBestScore, true);
+    assert.equal(fastestWin.isNewBestTime, true);
+  });
+
+  it('isolates NORMAL and HARD records and recovers from malformed JSON / invalid fields', () => {
+    const storage = createMemoryStorage();
+    recordRunResult(
+      'NORMAL',
+      { victory: true, totalScore: 10500, rank: 'A', clearTimeSec: 130 },
+      storage,
+    );
+    const hardRes = recordRunResult(
+      'HARD',
+      { victory: true, totalScore: 14100, rank: 'S', clearTimeSec: 155 },
+      storage,
+    );
+    assert.equal(hardRes.records.NORMAL.bestScore, 10500);
+    assert.equal(hardRes.records.NORMAL.bestRank, 'A');
+    assert.equal(hardRes.records.HARD.bestScore, 14100);
+    assert.equal(hardRes.records.HARD.bestRank, 'S');
+
+    storage.setItem(RECORDS_STORAGE_KEY, '{corrupt');
+    const recovered = loadSavedRecords(storage);
+    assert.equal(recovered.NORMAL.bestScore, 0);
+    assert.equal(recovered.HARD.bestTimeSec, null);
+
+    const sanitized = sanitizeGameRecords({
+      NORMAL: { bestScore: -50, bestRank: 'SSS', bestTimeSec: -5, clearCount: 'two' },
+      HARD: { bestScore: 8800, bestRank: 'B', bestTimeSec: 0, clearCount: 2.9 },
+    });
+    assert.deepEqual(sanitized.NORMAL, createEmptyRecord());
+    assert.deepEqual(sanitized.HARD, {
+      bestScore: 8800,
+      bestRank: 'B',
+      bestTimeSec: null,
+      clearCount: 2,
+    });
   });
 });

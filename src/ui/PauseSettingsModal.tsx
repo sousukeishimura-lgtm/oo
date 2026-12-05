@@ -89,6 +89,30 @@ export function PauseSettingsModal({
             />
           </div>
 
+          {/* BGM Volume (0% - 100%) */}
+          <div>
+            <div className="flex items-center justify-between text-sm mb-2">
+              <label htmlFor="bgm-volume-slider" className="text-slate-200 font-medium">
+                BGM Volume
+              </label>
+              <span className="font-mono text-fuchsia-300 tabular-nums">
+                {Math.round(settings.bgmVolume * 100)}%
+              </span>
+            </div>
+            <input
+              id="bgm-volume-slider"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={settings.bgmVolume}
+              onChange={(e) =>
+                onUpdateSettings({ bgmVolume: parseFloat(e.target.value) })
+              }
+              className="w-full accent-fuchsia-400 cursor-pointer"
+            />
+          </div>
+
           {/* Invert Y-Axis */}
           <div className="flex items-center justify-between">
             <span className="text-sm text-slate-200 font-medium">

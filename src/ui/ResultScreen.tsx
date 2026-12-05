@@ -148,9 +148,14 @@ export function ResultScreen({
             </span>
           </div>
 
-          <div className="pt-3 mt-3 border-t border-slate-700/80 flex items-baseline justify-between">
-            <span className="text-xs font-bold tracking-[0.22em] text-amber-300 uppercase">
-              Total Score
+          <div className="pt-3 mt-3 border-t border-slate-700/80 flex items-baseline justify-between gap-2">
+            <span className="text-xs font-bold tracking-[0.22em] text-amber-300 uppercase flex items-center gap-2">
+              <span>Total Score</span>
+              {summary.isNewBestScore && (
+                <span className="px-1.5 py-0.5 text-[10px] font-extrabold tracking-[0.16em] bg-amber-400 text-slate-950">
+                  NEW RECORD
+                </span>
+              )}
             </span>
             <span className="text-2xl font-extrabold font-mono text-white">
               {summary.totalScore.toLocaleString()}
@@ -180,8 +185,13 @@ export function ResultScreen({
             </div>
           </div>
           <div>
-            <div className="text-[10px] tracking-[0.18em] text-slate-400 uppercase">
-              Time
+            <div className="text-[10px] tracking-[0.18em] text-slate-400 uppercase flex items-center justify-center gap-1.5">
+              <span>Time</span>
+              {summary.isNewBestTime && (
+                <span className="px-1 py-0.5 text-[9px] font-extrabold tracking-[0.12em] bg-emerald-400 text-slate-950">
+                  FASTEST
+                </span>
+              )}
             </div>
             <div className="mt-0.5 text-base font-bold text-slate-100 font-mono">
               {formatDuration(summary.clearTimeSec)}

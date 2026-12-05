@@ -45,10 +45,23 @@ interface ProjectileSlot {
 }
 
 export interface ProjectileCombatEvents {
-  onEnemyDamaged: (enemyId: number, damage: number, stunSec: number, hitPos: THREE.Vector3) => void;
+  onEnemyDamaged: (
+    enemyId: number,
+    damage: number,
+    stunSec: number,
+    hitPos: THREE.Vector3,
+    isCrit: boolean,
+  ) => void;
   onPlayerDamaged: (damage: number, guarded: boolean) => void;
   onJustGuard: (hitPos: THREE.Vector3, reflectedBossSpear: boolean) => void;
 }
+
+const HOMING_SALVO_OFFSETS: readonly { readonly rx: number; readonly uy: number }[] = [
+  { rx: -0.62, uy: 0.45 },
+  { rx: 0.62, uy: 0.45 },
+  { rx: -0.95, uy: 0.15 },
+  { rx: 0.95, uy: 0.15 },
+];
 
 /**
  * Zero-GC pooled ProjectileSystem managing player bolts (120), homing darts (32),
@@ -179,17 +192,11 @@ export class ProjectileSystem {
     targetEnemyId: number | null,
   ): void {
     // 4 missiles fan out symmetrically left/right & upward before homing at 4.2 rad/s
-    const offsets = [
-      { rx: -0.62, uy: 0.45 },
-      { rx: 0.62, uy: 0.45 },
-      { rx: -0.95, uy: 0.15 },
-      { rx: 0.95, uy: 0.15 },
-    ];
     for (let i = 0; i < MAGIC_CONFIG.HOMING_COUNT; i++) {
       const slot = this.homingMissiles[this.homingCursor];
       this.homingCursor = (this.homingCursor + 1) % POOL_LIMITS.HOMING_PROJECTILES;
 
-      const off = offsets[i];
+      const off = HOMING_SALVO_OFFSETS[i];
       _tmpVec1
         .copy(forward)
         .addScaledVector(right, off.rx)
@@ -340,7 +347,7 @@ export class ProjectileSystem {
       if (segmentIntersectsSphere(origin, this.beamEnd, e.position, hitRadius, this.hitPoint)) {
         hits++;
         this.pools.spawnExplosion(this.hitPoint, WORLD_COLORS.PLAYER_LANCE, 18, 28, 1.35, 0.45);
-        events.onEnemyDamaged(e.id, MAGIC_CONFIG.LANCE_DAMAGE, 0, this.hitPoint);
+        events.onEnemyDamaged(e.id, MAGIC_CONFIG.LANCE_DAMAGE, 0, this.hitPoint, true);
       }
     }
     return hits;
@@ -385,11 +392,13 @@ export class ProjectileSystem {
         frontDot,
       );
 
+      if (evalRes.outcome === 'EVADED') {
+        return;
+      }
+
       if (evalRes.outcome === 'JUST_GUARD') {
-        if (!playerInvulnerable) {
-          this.pools.spawnExplosion(playerPos, WORLD_COLORS.BARRIER_JUST_GUARD, 22, 32, 1.4, 0.45);
-          events.onJustGuard(playerPos, false);
-        }
+        this.pools.spawnExplosion(playerPos, WORLD_COLORS.BARRIER_JUST_GUARD, 22, 32, 1.4, 0.45);
+        events.onJustGuard(playerPos, false);
       } else {
         this.pools.spawnExplosion(playerPos, WORLD_COLORS.BOSS_ORB, 16, 24, 1.2, 0.4);
         events.onPlayerDamaged(evalRes.finalDamage, evalRes.outcome === 'GUARDED');
@@ -552,7 +561,13 @@ export class ProjectileSystem {
               p.kind === 'PLAYER_REFLECT' ? 1.3 : 0.85,
               0.38,
             );
-            events.onEnemyDamaged(enemy.id, p.damage, stunSec, _tmpVec2);
+            events.onEnemyDamaged(
+              enemy.id,
+              p.damage,
+              stunSec,
+              _tmpVec2,
+              p.kind === 'PLAYER_REFLECT',
+            );
             break;
           }
         }
@@ -583,36 +598,39 @@ export class ProjectileSystem {
             frontDot,
           );
 
+          // Barrel-roll i-frames: projectile passes straight through without vanishing
+          if (evalRes.outcome === 'EVADED') {
+            continue;
+          }
+
           p.active = false;
           p.mesh.visible = false;
 
           if (evalRes.outcome === 'JUST_GUARD') {
-            if (!playerInvulnerable) {
-              // Reflect projectile back toward its attacker!
-              const attacker = enemyManager.getEnemyById(p.sourceEnemyId);
-              if (attacker) {
-                _tmpVec4.copy(attacker.position).sub(playerPos);
-                safeNormalize(_tmpVec4);
-              } else {
-                _tmpVec4.copy(p.direction).negate();
-              }
-              const isBossSpear = p.kind === 'BOSS_HOMING_SPEAR';
-              this.spawnReflectedBolt(
-                _tmpVec2,
-                _tmpVec4,
-                attacker ? attacker.id : null,
-                isBossSpear,
-              );
-              this.pools.spawnExplosion(
-                _tmpVec2,
-                WORLD_COLORS.BARRIER_JUST_GUARD,
-                22,
-                32,
-                1.35,
-                0.45,
-              );
-              events.onJustGuard(_tmpVec2, isBossSpear);
+            // Reflect projectile back toward its attacker!
+            const attacker = enemyManager.getEnemyById(p.sourceEnemyId);
+            if (attacker) {
+              _tmpVec4.copy(attacker.position).sub(playerPos);
+              safeNormalize(_tmpVec4);
+            } else {
+              _tmpVec4.copy(p.direction).negate();
             }
+            const isBossSpear = p.kind === 'BOSS_HOMING_SPEAR';
+            this.spawnReflectedBolt(
+              _tmpVec2,
+              _tmpVec4,
+              attacker ? attacker.id : null,
+              isBossSpear,
+            );
+            this.pools.spawnExplosion(
+              _tmpVec2,
+              WORLD_COLORS.BARRIER_JUST_GUARD,
+              22,
+              32,
+              1.35,
+              0.45,
+            );
+            events.onJustGuard(_tmpVec2, isBossSpear);
           } else {
             this.pools.spawnExplosion(
               _tmpVec2,

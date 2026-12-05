@@ -204,6 +204,10 @@ export class InputManager {
     if (e.button === 1 || e.button === 2) {
       e.preventDefault();
     }
+    // Prevent accidental primary shot when clicking the canvas solely to acquire/restore Pointer Lock
+    if (e.button === 0 && !this.isPointerLocked) {
+      return;
+    }
     if (!this.mouseButtonsHeld.has(e.button)) {
       this.mouseButtonsJustPressed.add(e.button);
     }

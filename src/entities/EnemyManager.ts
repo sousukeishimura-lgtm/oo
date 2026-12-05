@@ -27,6 +27,7 @@ import type {
   DifficultyLevel,
   EnemyAIState,
   EnemyArchetype,
+  FlightBoundaryResult,
   ProjectedEnemyMarker,
   ProjectileKind,
 } from '../types/game';
@@ -35,7 +36,11 @@ import {
   createEnemyModel,
   disposeObjectHierarchy,
 } from '../world/ProceduralModels';
-import { applyArenaBoundary, resolveTowerCollision } from './flightPhysics';
+import {
+  type TowerCollisionResult,
+  applyArenaBoundaryInto,
+  resolveTowerCollisionInto,
+} from './flightPhysics';
 
 export interface EnemyEntity {
   id: number;
@@ -101,6 +106,24 @@ export class EnemyManager {
   private readonly lockCandidates: LockCandidate[] = [];
   private readonly dirToPlayer = new THREE.Vector3();
   private readonly laserEnd = new THREE.Vector3();
+  private readonly boundaryScratch: FlightBoundaryResult = {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    warning: false,
+    proximity: 0,
+  };
+  private readonly towerScratch: TowerCollisionResult = {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+  };
   private nextEntityId = 1;
   private difficulty: DifficultyLevel = 'NORMAL';
   private elapsedClock = 0;
@@ -148,6 +171,13 @@ export class EnemyManager {
         currentBossAttack: 'ARCANE_RING',
         warningLaserHandle: -1,
         rig,
+      });
+
+      this.lockCandidates.push({
+        id: 0,
+        inFront: false,
+        pixelDistFromCenter: 0,
+        worldDistance: 0,
       });
     }
   }
@@ -264,6 +294,16 @@ export class EnemyManager {
       if (this.enemies[i].active && this.enemies[i].alive) count++;
     }
     return count;
+  }
+
+  public getBossPhase(): 1 | 2 | null {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.active && e.alive && e.archetype === 'BOSS') {
+        return e.bossPhase;
+      }
+    }
+    return null;
   }
 
   public getBossHudInfo(): BossHudInfo | null {
@@ -387,6 +427,27 @@ export class EnemyManager {
       scoreValue: 0,
       archetype: enemy.archetype,
     };
+  }
+
+  /**
+   * Advances only dying dissolve animations (used during boss slow-motion outro
+   * so the boss smoothly dissolves while surviving escorts cannot move or fire).
+   */
+  public updateDyingOnly(dt: number): void {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.active || e.alive) continue;
+      e.dyingTimer -= dt;
+      const progress = clamp(1 - e.dyingTimer / DYING_DURATION, 0, 1);
+      e.rig.root.scale.setScalar(Math.max(0.01, 1 - progress * 0.92));
+      e.rig.bodyGroup.rotation.y += 12 * dt;
+      e.rig.bodyGroup.rotation.z += 7 * dt;
+      if (e.dyingTimer <= 0) {
+        e.active = false;
+        e.rig.root.visible = false;
+        this.resetHitFlash(e);
+      }
+    }
   }
 
   public update(
@@ -595,9 +656,9 @@ export class EnemyManager {
         }
       }
 
-      // Integrate position & keep inside sky arena + outside central tower
+      // Integrate position & keep inside sky arena + outside central tower (Zero-GC)
       e.position.addScaledVector(e.velocity, dt);
-      const bounded = applyArenaBoundary(
+      const bounded = applyArenaBoundaryInto(
         e.position.x,
         e.position.y,
         e.position.z,
@@ -605,14 +666,16 @@ export class EnemyManager {
         e.velocity.y,
         e.velocity.z,
         dt,
+        this.boundaryScratch,
       );
-      const deflected = resolveTowerCollision(
+      const deflected = resolveTowerCollisionInto(
         bounded.x,
         bounded.y,
         bounded.z,
         bounded.vx,
         bounded.vy,
         bounded.vz,
+        this.towerScratch,
       );
       e.position.set(deflected.x, deflected.y, deflected.z);
       e.velocity.set(deflected.vx, deflected.vy, deflected.vz);
@@ -637,10 +700,9 @@ export class EnemyManager {
     hardLockId: number | null,
     outMarkers: ProjectedEnemyMarker[],
   ): { softLockId: number | null; validHardLockId: number | null; count: number } {
-    this.lockCandidates.length = 0;
-
     let validHardLockId: number | null = null;
     let markerCount = 0;
+    let lockCandidateCount = 0;
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -680,12 +742,12 @@ export class EnemyManager {
       const pixelDist = Math.hypot(dxPx, dyPx);
       const offscreenAngleRad = Math.atan2(dyPx, dxPx);
 
-      this.lockCandidates.push({
-        id: e.id,
-        inFront: inFront && _tmpVec2.z >= -1 && _tmpVec2.z <= 1,
-        pixelDistFromCenter: pixelDist,
-        worldDistance,
-      });
+      const cand = this.lockCandidates[lockCandidateCount];
+      cand.id = e.id;
+      cand.inFront = inFront && _tmpVec2.z >= -1 && _tmpVec2.z <= 1;
+      cand.pixelDistFromCenter = pixelDist;
+      cand.worldDistance = worldDistance;
+      lockCandidateCount++;
 
       let m = outMarkers[markerCount];
       if (!m) {
@@ -728,7 +790,12 @@ export class EnemyManager {
       markerCount++;
     }
 
-    const softLockId = selectSoftLockTarget(this.lockCandidates);
+    const softLockId = selectSoftLockTarget(
+      this.lockCandidates,
+      MAGIC_CONFIG.SOFT_LOCK_RADIUS_PX,
+      MAGIC_CONFIG.SOFT_LOCK_MAX_DIST,
+      lockCandidateCount,
+    );
     const primaryLockId = validHardLockId ?? softLockId;
 
     // Populate lock flags & 1st-order lead indicator for active locked target

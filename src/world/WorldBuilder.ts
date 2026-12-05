@@ -7,7 +7,7 @@ import {
   STONE_RING_SPECS,
   WORLD_COLORS,
 } from '../config/constants';
-import { _tmpColor1, _tmpMat1, _tmpQuat1, _tmpVec1, _tmpVec2 } from '../engine/MathUtils';
+import { _tmpMat1, _tmpQuat1, _tmpVec1, _tmpVec2 } from '../engine/MathUtils';
 import type { QualityPreset, StoneRingData } from '../types/game';
 import {
   createCloudSeaTexture,
@@ -63,6 +63,9 @@ export class WorldBuilder {
   private readonly worldGroup: THREE.Group;
   private readonly animatedIslands: AnimatedIsland[] = [];
   private readonly stoneRings: AnimatedStoneRing[] = [];
+  private readonly stoneRingDataList: StoneRingData[] = [];
+  private readonly ringBaseColor = new THREE.Color(WORLD_COLORS.RING_RUNE);
+  private readonly ringActiveColor = new THREE.Color(WORLD_COLORS.RING_ACTIVE);
   private readonly towerOrbitRings: THREE.Mesh[] = [];
   private towerSummitCrystal: THREE.Mesh | null = null;
   private cloudSeaTexture: THREE.CanvasTexture | null = null;
@@ -103,7 +106,7 @@ export class WorldBuilder {
   }
 
   public getStoneRings(): readonly StoneRingData[] {
-    return this.stoneRings.map((r) => r.data);
+    return this.stoneRingDataList;
   }
 
   public notifyRingPassed(ringId: number): void {
@@ -159,16 +162,10 @@ export class WorldBuilder {
       if (ring.flashTimer > 0) {
         ring.flashTimer = Math.max(0, ring.flashTimer - dt);
         const pulse = ring.flashTimer / 1.6;
-        _tmpColor1.setHex(WORLD_COLORS.RING_RUNE).lerp(
-          _tmpColor1.setHex(WORLD_COLORS.RING_ACTIVE),
-          pulse,
-        );
-        ring.innerMaterial.color.setHex(
-          pulse > 0.25 ? WORLD_COLORS.RING_ACTIVE : 0xffffff,
-        );
+        ring.innerMaterial.color.copy(this.ringBaseColor).lerp(this.ringActiveColor, pulse);
         ring.innerMaterial.opacity = 0.55 + pulse * 0.4;
       } else {
-        ring.innerMaterial.color.setHex(0xffffff);
+        ring.innerMaterial.color.copy(this.ringBaseColor);
         ring.innerMaterial.opacity = 0.55;
       }
     }
@@ -600,18 +597,20 @@ export class WorldBuilder {
       ringGroup.updateMatrixWorld(true);
       _tmpVec1.set(0, 0, 1).applyQuaternion(ringGroup.quaternion).normalize();
 
+      const ringData: StoneRingData = {
+        id: spec.id,
+        x: spec.x,
+        y: spec.y,
+        z: spec.z,
+        normalX: _tmpVec1.x,
+        normalY: _tmpVec1.y,
+        normalZ: _tmpVec1.z,
+        radius: ringRadius - 1.0,
+        cooldown: 0,
+      };
+      this.stoneRingDataList.push(ringData);
       this.stoneRings.push({
-        data: {
-          id: spec.id,
-          x: spec.x,
-          y: spec.y,
-          z: spec.z,
-          normalX: _tmpVec1.x,
-          normalY: _tmpVec1.y,
-          normalZ: _tmpVec1.z,
-          radius: ringRadius - 1.0,
-          cooldown: 0,
-        },
+        data: ringData,
         innerCircle,
         innerMaterial,
         flashTimer: 0,
@@ -672,6 +671,7 @@ export class WorldBuilder {
 
     const instancedClouds = new THREE.InstancedMesh(cloudGeo, cloudMat, CLOUD_COUNT_HIGH);
     instancedClouds.frustumCulled = false;
+    const cloudTintColor = new THREE.Color();
 
     for (let i = 0; i < CLOUD_COUNT_HIGH; i++) {
       // Deterministic distribution across lower cloud deck and upper air currents
@@ -705,8 +705,8 @@ export class WorldBuilder {
 
       // Warm sunlit top vs crisp sky-tinted cloud variation
       const tint = 0.95 + (i % 4) * 0.015;
-      _tmpColor1.setRGB(tint, tint, Math.min(1, tint + 0.02));
-      instancedClouds.setColorAt(i, _tmpColor1);
+      cloudTintColor.setRGB(tint, tint, Math.min(1, tint + 0.02));
+      instancedClouds.setColorAt(i, cloudTintColor);
     }
 
     instancedClouds.instanceMatrix.needsUpdate = true;

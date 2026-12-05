@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ARENA_CONFIG,
-  DEFAULT_SETTINGS,
   FLIGHT_CONFIG,
   MAGIC_CONFIG,
   RESOURCE_CONFIG,
   WAVE_DEFINITIONS,
 } from './config/constants';
+import { loadSavedRecords } from './config/recordsStorage';
+import { loadSavedSettings, saveSettings } from './config/settingsStorage';
 import { GameEngine } from './engine/GameEngine';
 import type {
   DifficultyLevel,
+  GameRecords,
   GameSettings,
   HudSnapshot,
   QualityPreset,
@@ -64,10 +66,10 @@ const INITIAL_HUD: HudSnapshot = {
   hitMarkerTimer: 0,
   justGuardBannerTimer: 0,
   damageFlashTimer: 0,
+  bossWarningTimer: 0,
   reticleSpread: 0,
   hardLockEnemyId: null,
   softLockEnemyId: null,
-  enemyMarkers: [],
   bossInfo: null,
   resultSummary: null,
 };
@@ -75,7 +77,12 @@ const INITIAL_HUD: HudSnapshot = {
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
-  const [settings, setSettings] = useState<GameSettings>(DEFAULT_SETTINGS);
+  const initialSettingsRef = useRef<GameSettings | null>(null);
+  if (initialSettingsRef.current === null) {
+    initialSettingsRef.current = loadSavedSettings();
+  }
+  const [settings, setSettings] = useState<GameSettings>(initialSettingsRef.current);
+  const [records, setRecords] = useState<GameRecords>(() => loadSavedRecords());
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
 
   useEffect(() => {
@@ -90,8 +97,11 @@ export default function App() {
       (snapshot) => {
         setHud(snapshot);
       },
-      DEFAULT_SETTINGS,
+      initialSettingsRef.current ?? loadSavedSettings(),
       autostart,
+      (updatedRecords) => {
+        setRecords(updatedRecords);
+      },
     );
     engineRef.current = engine;
 
@@ -128,6 +138,7 @@ export default function App() {
   const handleUpdateSettings = useCallback((partial: Partial<GameSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...partial };
+      saveSettings(next);
       engineRef.current?.updateSettings(partial);
       return next;
     });
@@ -160,6 +171,7 @@ export default function App() {
       {hud.gameState === 'TITLE' && (
         <TitleScreen
           settings={settings}
+          record={records[settings.difficulty]}
           onStart={handleStart}
           onUpdateQuality={handleUpdateQuality}
           onUpdateDifficulty={handleUpdateDifficulty}

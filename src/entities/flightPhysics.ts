@@ -45,11 +45,21 @@ export function computeBarrelRollComponents(
   };
 }
 
+export interface TowerCollisionResult {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
 /**
+ * Zero-GC arena boundary containment writing directly into a caller-owned `out` struct.
  * Enforces cylindrical horizontal bounds (center 0,180,0, radius 450m)
  * and vertical altitude bounds (y in [25, 360]), smoothly pushing back when crossing limits.
  */
-export function applyArenaBoundary(
+export function applyArenaBoundaryInto(
   x: number,
   y: number,
   z: number,
@@ -57,6 +67,7 @@ export function applyArenaBoundary(
   vy: number,
   vz: number,
   dt: number,
+  out: FlightBoundaryResult,
 ): FlightBoundaryResult {
   const dx = x - ARENA_CONFIG.CENTER_X;
   const dz = z - ARENA_CONFIG.CENTER_Z;
@@ -112,21 +123,89 @@ export function applyArenaBoundary(
     nextVy -= (ARENA_CONFIG.PUSHBACK_STRENGTH + overshoot * 2.5) * dt;
   }
 
-  return {
-    x: nextX,
-    y: nextY,
-    z: nextZ,
-    vx: nextVx,
-    vy: nextVy,
-    vz: nextVz,
-    warning,
-    proximity,
-  };
+  out.x = nextX;
+  out.y = nextY;
+  out.z = nextZ;
+  out.vx = nextVx;
+  out.vy = nextVy;
+  out.vz = nextVz;
+  out.warning = warning;
+  out.proximity = proximity;
+  return out;
 }
 
 /**
- * Simple cylindrical obstacle deflection for the central arcane tower so the player
- * glances smoothly off the spire instead of clipping inside it.
+ * Pure wrapper around applyArenaBoundaryInto for deterministic unit tests.
+ */
+export function applyArenaBoundary(
+  x: number,
+  y: number,
+  z: number,
+  vx: number,
+  vy: number,
+  vz: number,
+  dt: number,
+): FlightBoundaryResult {
+  return applyArenaBoundaryInto(x, y, z, vx, vy, vz, dt, {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    warning: false,
+    proximity: 0,
+  });
+}
+
+/**
+ * Zero-GC cylindrical obstacle deflection for the central arcane tower writing into `out`.
+ */
+export function resolveTowerCollisionInto(
+  x: number,
+  y: number,
+  z: number,
+  vx: number,
+  vy: number,
+  vz: number,
+  out: TowerCollisionResult,
+): TowerCollisionResult {
+  out.x = x;
+  out.y = y;
+  out.z = z;
+  out.vx = vx;
+  out.vy = vy;
+  out.vz = vz;
+
+  const towerBottom = ARENA_CONFIG.TOWER_BASE_Y - 14;
+  const towerTop = ARENA_CONFIG.TOWER_BASE_Y + ARENA_CONFIG.TOWER_HEIGHT + 12;
+  if (y < towerBottom || y > towerTop) {
+    return out;
+  }
+
+  const minDist = ARENA_CONFIG.TOWER_COLLISION_RADIUS + FLIGHT_CONFIG.PLAYER_COLLISION_RADIUS;
+  const distSq = x * x + z * z;
+  if (distSq >= minDist * minDist || distSq < 1e-6) {
+    return out;
+  }
+
+  const dist = Math.sqrt(distSq);
+  const nx = x / dist;
+  const nz = z / dist;
+  out.x = nx * minDist;
+  out.z = nz * minDist;
+
+  const inwardDot = vx * nx + vz * nz;
+  if (inwardDot < 0) {
+    out.vx = vx - nx * inwardDot * 1.15;
+    out.vz = vz - nz * inwardDot * 1.15;
+  }
+
+  return out;
+}
+
+/**
+ * Pure wrapper around resolveTowerCollisionInto for deterministic unit tests.
  */
 export function resolveTowerCollision(
   x: number,
@@ -135,32 +214,13 @@ export function resolveTowerCollision(
   vx: number,
   vy: number,
   vz: number,
-): { x: number; y: number; z: number; vx: number; vy: number; vz: number } {
-  const towerBottom = ARENA_CONFIG.TOWER_BASE_Y - 14;
-  const towerTop = ARENA_CONFIG.TOWER_BASE_Y + ARENA_CONFIG.TOWER_HEIGHT + 12;
-  if (y < towerBottom || y > towerTop) {
-    return { x, y, z, vx, vy, vz };
-  }
-
-  const minDist = ARENA_CONFIG.TOWER_COLLISION_RADIUS + FLIGHT_CONFIG.PLAYER_COLLISION_RADIUS;
-  const distSq = x * x + z * z;
-  if (distSq >= minDist * minDist || distSq < 1e-6) {
-    return { x, y, z, vx, vy, vz };
-  }
-
-  const dist = Math.sqrt(distSq);
-  const nx = x / dist;
-  const nz = z / dist;
-  const nextX = nx * minDist;
-  const nextZ = nz * minDist;
-
-  const inwardDot = vx * nx + vz * nz;
-  let nextVx = vx;
-  let nextVz = vz;
-  if (inwardDot < 0) {
-    nextVx -= nx * inwardDot * 1.15;
-    nextVz -= nz * inwardDot * 1.15;
-  }
-
-  return { x: nextX, y, z: nextZ, vx: nextVx, vy, vz: nextVz };
+): TowerCollisionResult {
+  return resolveTowerCollisionInto(x, y, z, vx, vy, vz, {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+  });
 }

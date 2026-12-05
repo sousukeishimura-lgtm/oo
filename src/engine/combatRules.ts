@@ -1,7 +1,7 @@
 import { MAGIC_CONFIG, SCORE_CONFIG } from '../config/constants';
 import type { RankGrade, ResultSummary } from '../types/game';
 
-export type BarrierHitOutcome = 'JUST_GUARD' | 'GUARDED' | 'HIT';
+export type BarrierHitOutcome = 'EVADED' | 'JUST_GUARD' | 'GUARDED' | 'HIT';
 
 export interface BarrierEvaluation {
   outcome: BarrierHitOutcome;
@@ -20,7 +20,7 @@ export function evaluateIncomingHit(
   frontDot: number,
 ): BarrierEvaluation {
   if (isInvulnerable) {
-    return { outcome: 'JUST_GUARD', finalDamage: 0 };
+    return { outcome: 'EVADED', finalDamage: 0 };
   }
 
   const isFrontArc = frontDot >= 0;
@@ -49,12 +49,15 @@ export function computeRank(totalScore: number): RankGrade {
 
 export function buildResultSummary(params: {
   victory: boolean;
+  difficulty?: 'NORMAL' | 'HARD';
   combatScore: number;
   justGuardCount: number;
   remainingHp: number;
   clearTimeSec: number;
   enemiesDefeated: number;
   wavesCleared: number;
+  isNewBestScore?: boolean;
+  isNewBestTime?: boolean;
 }): ResultSummary {
   const justGuardBonus = params.justGuardCount * SCORE_CONFIG.JUST_GUARD_BONUS;
   const hpBonus = params.victory
@@ -73,6 +76,7 @@ export function buildResultSummary(params: {
 
   return {
     victory: params.victory,
+    difficulty: params.difficulty ?? 'NORMAL',
     rank: computeRank(totalScore),
     totalScore,
     combatScore: params.combatScore,
@@ -84,6 +88,8 @@ export function buildResultSummary(params: {
     clearTimeSec: params.clearTimeSec,
     wavesCleared: params.wavesCleared,
     remainingHp: Math.max(0, Math.round(params.remainingHp)),
+    isNewBestScore: params.isNewBestScore ?? false,
+    isNewBestTime: params.isNewBestTime ?? false,
   };
 }
 
@@ -101,11 +107,13 @@ export function selectSoftLockTarget(
   candidates: readonly LockCandidate[],
   maxPixelRadius: number = MAGIC_CONFIG.SOFT_LOCK_RADIUS_PX,
   maxWorldDist: number = MAGIC_CONFIG.SOFT_LOCK_MAX_DIST,
+  count: number = candidates.length,
 ): number | null {
   let bestId: number | null = null;
   let bestScore = Infinity;
+  const limit = Math.min(count, candidates.length);
 
-  for (let i = 0; i < candidates.length; i++) {
+  for (let i = 0; i < limit; i++) {
     const c = candidates[i];
     if (!c.inFront) continue;
     if (c.pixelDistFromCenter > maxPixelRadius) continue;

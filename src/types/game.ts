@@ -41,9 +41,19 @@ export interface GameSettings {
   mouseSensitivity: number;
   invertY: boolean;
   masterVolume: number;
+  bgmVolume: number;
   quality: QualityPreset;
   difficulty: DifficultyLevel;
 }
+
+export interface DifficultyRecord {
+  bestScore: number;
+  bestRank: RankGrade | null;
+  bestTimeSec: number | null;
+  clearCount: number;
+}
+
+export type GameRecords = Record<DifficultyLevel, DifficultyRecord>;
 
 export interface StoneRingData {
   id: number;
@@ -120,6 +130,7 @@ export interface BossHudInfo {
 
 export interface ResultSummary {
   victory: boolean;
+  difficulty: DifficultyLevel;
   rank: RankGrade;
   totalScore: number;
   combatScore: number;
@@ -131,6 +142,8 @@ export interface ResultSummary {
   clearTimeSec: number;
   wavesCleared: number;
   remainingHp: number;
+  isNewBestScore: boolean;
+  isNewBestTime: boolean;
 }
 
 export interface HudSnapshot {
@@ -179,10 +192,10 @@ export interface HudSnapshot {
   hitMarkerTimer: number;
   justGuardBannerTimer: number;
   damageFlashTimer: number;
+  bossWarningTimer: number;
   reticleSpread: number;
   hardLockEnemyId: number | null;
   softLockEnemyId: number | null;
-  enemyMarkers: ProjectedEnemyMarker[];
   bossInfo: BossHudInfo | null;
   resultSummary: ResultSummary | null;
 }

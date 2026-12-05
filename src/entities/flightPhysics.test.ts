@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { ARENA_CONFIG, CAMERA_CONFIG, FLIGHT_CONFIG } from '../config/constants';
 import {
   applyArenaBoundary,
+  applyArenaBoundaryInto,
   clampPitch,
   computeBarrelRollComponents,
   computeSpeedLineIntensity,
   computeTargetBankAngle,
   computeTargetFov,
   resolveTowerCollision,
+  resolveTowerCollisionInto,
 } from './flightPhysics';
 
 test('clampPitch strictly enforces +-75 degrees to prevent gimbal lock', () => {
@@ -81,4 +83,16 @@ test('resolveTowerCollision deflects player outside central spire cylinder', () 
   const dist = Math.hypot(res.x, res.z);
   assert.ok(dist >= ARENA_CONFIG.TOWER_COLLISION_RADIUS + FLIGHT_CONFIG.PLAYER_COLLISION_RADIUS - 1e-4);
   assert.ok(res.vx > 0);
+});
+
+test('Zero-GC *Into physics variants reuse caller-owned output objects identically', () => {
+  const boundaryOut = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, warning: false, proximity: 0 };
+  const retB = applyArenaBoundaryInto(465, 180, 0, 40, 0, 0, 0.05, boundaryOut);
+  assert.equal(retB, boundaryOut);
+  assert.deepEqual(boundaryOut, applyArenaBoundary(465, 180, 0, 40, 0, 0, 0.05));
+
+  const towerOut = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+  const retT = resolveTowerCollisionInto(8, 180, 0, -30, 0, 0, towerOut);
+  assert.equal(retT, towerOut);
+  assert.deepEqual(towerOut, resolveTowerCollision(8, 180, 0, -30, 0, 0));
 });

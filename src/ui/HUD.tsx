@@ -178,6 +178,38 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
             </div>
           </div>
         )}
+
+        {/* Wave 4 Boss Approaching WARNING Banner */}
+        {hud.bossWarningTimer > 0 && (
+          <div
+            className="mt-1 w-[440px] max-w-[88vw] border-y-2 border-red-400/90 overflow-hidden shadow-[0_0_24px_rgba(239,68,68,0.45)]"
+            style={{ backgroundColor: 'rgba(69, 10, 18, 0.9)' }}
+            role="status"
+          >
+            <div
+              className="h-1.5 w-full"
+              style={{
+                backgroundImage:
+                  'repeating-linear-gradient(-45deg, #f87171 0 10px, rgba(69, 10, 18, 0.9) 10px 20px)',
+              }}
+            />
+            <div className="px-5 py-2 text-center">
+              <div className="text-[10px] font-bold tracking-[0.34em] text-red-300 uppercase">
+                HIGH-ENERGY ARCANE SIGNATURE DETECTED
+              </div>
+              <div className="mt-0.5 text-sm md:text-base font-extrabold tracking-[0.18em] text-white uppercase">
+                WARNING &mdash; ARC WITCH APPROACHING
+              </div>
+            </div>
+            <div
+              className="h-1.5 w-full"
+              style={{
+                backgroundImage:
+                  'repeating-linear-gradient(-45deg, #f87171 0 10px, rgba(69, 10, 18, 0.9) 10px 20px)',
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Top-Right Combat Cluster: Wave, Remaining Enemies, Score, Combo, Pause */}

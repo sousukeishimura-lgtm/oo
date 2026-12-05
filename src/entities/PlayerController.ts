@@ -25,6 +25,7 @@ import {
 } from '../engine/MathUtils';
 import type { PoolManager } from '../engine/PoolManager';
 import type {
+  FlightBoundaryResult,
   GameSettings,
   PlayerInputFrame,
   StoneRingData,
@@ -40,13 +41,14 @@ import {
 import { BroomTrail } from '../world/BroomTrail';
 import type { EnemyEntity } from './EnemyManager';
 import {
-  applyArenaBoundary,
+  type TowerCollisionResult,
+  applyArenaBoundaryInto,
   clampPitch,
   computeBarrelRollComponents,
   computeSpeedLineIntensity,
   computeTargetBankAngle,
   computeTargetFov,
-  resolveTowerCollision,
+  resolveTowerCollisionInto,
 } from './flightPhysics';
 
 export interface PlayerTelemetry {
@@ -116,6 +118,24 @@ export class PlayerController {
   private readonly muzzlePos = new THREE.Vector3();
   private readonly aimDir = new THREE.Vector3(0, 0, -1);
   private readonly broomTailPos = new THREE.Vector3();
+  private readonly boundaryScratch: FlightBoundaryResult = {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    warning: false,
+    proximity: 0,
+  };
+  private readonly towerScratch: TowerCollisionResult = {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+  };
 
   // Camera follow state
   private readonly cameraPos = new THREE.Vector3();
@@ -329,6 +349,10 @@ export class PlayerController {
     this.addCameraShake(0.42);
   }
 
+  public getYaw(): number {
+    return this.yaw;
+  }
+
   public updateHover(dt: number, camera?: THREE.PerspectiveCamera): void {
     this.hoverClock += dt;
     const hoverOffset = Math.sin(this.hoverClock * 2.4) * 0.45;
@@ -513,8 +537,8 @@ export class PlayerController {
       }
     }
 
-    // 8. Arena Boundary Containment & Central Tower Deflection
-    const bounded = applyArenaBoundary(
+    // 8. Arena Boundary Containment & Central Tower Deflection (Zero-GC)
+    const bounded = applyArenaBoundaryInto(
       this.position.x,
       this.position.y,
       this.position.z,
@@ -522,17 +546,19 @@ export class PlayerController {
       this.velocity.y,
       this.velocity.z,
       dt,
+      this.boundaryScratch,
     );
     this.boundaryWarning = bounded.warning;
     this.boundaryProximity = bounded.proximity;
 
-    const deflected = resolveTowerCollision(
+    const deflected = resolveTowerCollisionInto(
       bounded.x,
       bounded.y,
       bounded.z,
       bounded.vx,
       bounded.vy,
       bounded.vz,
+      this.towerScratch,
     );
     this.position.set(deflected.x, deflected.y, deflected.z);
     this.velocity.set(deflected.vx, deflected.vy, deflected.vz);
@@ -677,6 +703,7 @@ export class PlayerController {
           0.42,
           5.0,
         );
+        pools.spawnExplosion(this.muzzlePos, WORLD_COLORS.PLAYER_LANCE, 14, 18, 0.72, 0.28);
         callbacks.onFireLance(this.muzzlePos, this.aimDir);
       }
     } else {
@@ -704,6 +731,7 @@ export class PlayerController {
         0.35,
         4.2,
       );
+      pools.spawnExplosion(this.muzzlePos, WORLD_COLORS.PLAYER_HOMING, 8, 14, 0.56, 0.24);
       callbacks.onFireHoming(
         this.muzzlePos,
         this.forwardDir,
@@ -726,6 +754,7 @@ export class PlayerController {
       this.reticleSpread = Math.min(1.0, this.reticleSpread + 0.42);
 
       this.computeAimDirection(lockedEnemy, true, MAGIC_CONFIG.BOLT_SOFT_LOCK_MAX_ANGLE_RAD);
+      pools.spawnExplosion(this.muzzlePos, WORLD_COLORS.PLAYER_BOLT, 3, 9, 0.36, 0.16);
       callbacks.onFireBolt(this.muzzlePos, this.aimDir);
     }
   }

@@ -1,4 +1,31 @@
+import * as THREE from 'three';
 import type { ProjectedEnemyMarker } from '../types/game';
+
+const RADAR_RADIUS_PX = 50;
+const RADAR_MAX_RANGE_M = 320;
+const RADAR_ALTITUDE_THRESHOLD_M = 15;
+const MAX_DAMAGE_POPUPS = 32;
+const DAMAGE_POPUP_LIFETIME_SEC = 0.7;
+
+export interface RadarBlipSlot {
+  dx: number;
+  dy: number;
+  dz: number;
+  isBoss: boolean;
+  isHardLocked: boolean;
+}
+
+interface DamagePopupSlot {
+  active: boolean;
+  age: number;
+  lifetime: number;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  amount: number;
+  isCrit: boolean;
+  offsetX: number;
+}
 
 function getArchetypeLabel(archetype: ProjectedEnemyMarker['archetype']): string {
   if (archetype === 'BOSS') return 'ARC WITCH';
@@ -7,14 +34,19 @@ function getArchetypeLabel(archetype: ProjectedEnemyMarker['archetype']): string
 }
 
 /**
- * Dedicated 60FPS 2D Canvas overlay for 3D->2D enemy target brackets,
- * first-order lead prediction reticles, and off-screen directional arrows.
+ * Dedicated 60FPS 2D Canvas overlay rendering:
+ * 1. 3D->2D enemy target brackets, first-order lead prediction reticles & off-screen arrows.
+ * 2. Head-up 2D Mini-Radar (320m range, out-of-range edge clamp, ▲/●/▼ altitude delta) in top-right.
+ * 3. Zero-GC 32-slot Floating Damage Popups (white standard hits, gold scale-pop Lance & Reflect crits).
  * Runs synchronously after WebGL render every frame with zero React re-renders.
  */
 export class TargetOverlayRenderer {
   private readonly container: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D | null;
+  private readonly damagePopups: DamagePopupSlot[] = [];
+  private readonly projScratch = new THREE.Vector3();
+  private popupCursor = 0;
   private width = 1;
   private height = 1;
   private dpr = 1;
@@ -32,6 +64,21 @@ export class TargetOverlayRenderer {
     this.canvas.dataset.testid = 'target-overlay-canvas';
     this.container.appendChild(this.canvas);
     this.ctx = this.canvas.getContext('2d');
+
+    for (let i = 0; i < MAX_DAMAGE_POPUPS; i++) {
+      this.damagePopups.push({
+        active: false,
+        age: 0,
+        lifetime: DAMAGE_POPUP_LIFETIME_SEC,
+        worldX: 0,
+        worldY: 0,
+        worldZ: 0,
+        amount: 0,
+        isCrit: false,
+        offsetX: 0,
+      });
+    }
+
     this.resize(container.clientWidth, container.clientHeight);
   }
 
@@ -43,6 +90,42 @@ export class TargetOverlayRenderer {
     this.canvas.height = Math.max(1, Math.floor(this.height * this.dpr));
   }
 
+  public spawnDamageNumber(
+    worldPos: THREE.Vector3,
+    damage: number,
+    isCrit: boolean,
+  ): void {
+    const slot = this.damagePopups[this.popupCursor];
+    this.popupCursor = (this.popupCursor + 1) % MAX_DAMAGE_POPUPS;
+    slot.active = true;
+    slot.age = 0;
+    slot.lifetime = DAMAGE_POPUP_LIFETIME_SEC;
+    slot.worldX = worldPos.x;
+    slot.worldY = worldPos.y;
+    slot.worldZ = worldPos.z;
+    slot.amount = Math.max(1, Math.round(damage));
+    slot.isCrit = isCrit;
+    // Slight deterministic horizontal spread so rapid hits stay legible
+    slot.offsetX = ((this.popupCursor % 5) - 2) * 7;
+  }
+
+  public updatePopups(dt: number): void {
+    for (let i = 0; i < this.damagePopups.length; i++) {
+      const p = this.damagePopups[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.lifetime) {
+        p.active = false;
+      }
+    }
+  }
+
+  public clearPopups(): void {
+    for (let i = 0; i < this.damagePopups.length; i++) {
+      this.damagePopups[i].active = false;
+    }
+  }
+
   public clear(): void {
     if (!this.ctx) return;
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -52,14 +135,16 @@ export class TargetOverlayRenderer {
   public render(
     markers: readonly ProjectedEnemyMarker[],
     count: number,
+    camera: THREE.PerspectiveCamera,
+    playerYaw: number,
+    radarBlips: readonly RadarBlipSlot[],
+    radarBlipCount: number,
   ): void {
     const ctx = this.ctx;
     if (!ctx) return;
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
-
-    if (count <= 0) return;
 
     const w = this.width;
     const h = this.height;
@@ -71,6 +156,7 @@ export class TargetOverlayRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
+    // 1. Target Brackets, Lead Reticles & Off-screen Arrows
     for (let i = 0; i < count; i++) {
       const m = markers[i];
 
@@ -88,7 +174,7 @@ export class TargetOverlayRenderer {
           m.archetype === 'BOSS' ? 34 : m.isHardLocked ? 26 : 21;
         const corner = Math.round(half * 0.44);
 
-        // 1. Lead prediction reticle + subtle connector line (drawn underneath bracket)
+        // Lead prediction reticle + subtle connector line (drawn underneath bracket)
         if (m.leadScreenX !== null && m.leadScreenY !== null) {
           const lx = m.leadScreenX * w;
           const ly = m.leadScreenY * h;
@@ -133,22 +219,18 @@ export class TargetOverlayRenderer {
           ctx.fill();
         }
 
-        // 2. Four-corner target bracket (dark outer halo + crisp inner line)
+        // Four-corner target bracket (dark outer halo + crisp inner line)
         const drawCorners = (): void => {
           ctx.beginPath();
-          // Top-left
           ctx.moveTo(x - half, y - half + corner);
           ctx.lineTo(x - half, y - half);
           ctx.lineTo(x - half + corner, y - half);
-          // Top-right
           ctx.moveTo(x + half - corner, y - half);
           ctx.lineTo(x + half, y - half);
           ctx.lineTo(x + half, y - half + corner);
-          // Bottom-right
           ctx.moveTo(x + half, y + half - corner);
           ctx.lineTo(x + half, y + half);
           ctx.lineTo(x + half - corner, y + half);
-          // Bottom-left
           ctx.moveTo(x - half + corner, y + half);
           ctx.lineTo(x - half, y + half);
           ctx.lineTo(x - half, y + half - corner);
@@ -180,7 +262,7 @@ export class TargetOverlayRenderer {
           ctx.restore();
         }
 
-        // 3. Top Archetype + Status label pill-free dark plate
+        // Top Archetype + Status label dark plate
         let label = getArchetypeLabel(m.archetype);
         if (m.isHardLocked) label += ' · LOCK';
         if (m.isStunned) label += ' · STUN';
@@ -197,7 +279,7 @@ export class TargetOverlayRenderer {
         ctx.fillStyle = m.isTelegraphing ? '#fca5a5' : color;
         ctx.fillText(label, x, plateY + 0.5);
 
-        // 4. Bottom compact HP bar & distance readout
+        // Bottom compact HP bar & distance readout
         const barW = m.archetype === 'BOSS' ? 62 : 48;
         const barH = 4;
         const barY = y + half + 7;
@@ -244,9 +326,205 @@ export class TargetOverlayRenderer {
         ctx.restore();
       }
     }
+
+    // 2. Floating Damage Popups (3D->2D projected, Zero-GC pool)
+    this.renderDamagePopups(ctx, camera, w, h);
+
+    // 3. Top-Right 2D Head-Up Mini-Radar (320m range + edge clamp + altitude delta ▲/●/▼)
+    this.renderMiniRadar(ctx, w, playerYaw, radarBlips, radarBlipCount);
+  }
+
+  private renderDamagePopups(
+    ctx: CanvasRenderingContext2D,
+    camera: THREE.PerspectiveCamera,
+    w: number,
+    h: number,
+  ): void {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < this.damagePopups.length; i++) {
+      const p = this.damagePopups[i];
+      if (!p.active) continue;
+
+      // Hide when behind camera
+      this.projScratch.set(p.worldX, p.worldY, p.worldZ);
+      this.projScratch.applyMatrix4(camera.matrixWorldInverse);
+      if (this.projScratch.z >= -0.4) continue;
+
+      this.projScratch.set(p.worldX, p.worldY, p.worldZ).project(camera);
+      if (this.projScratch.z < -1 || this.projScratch.z > 1) continue;
+
+      const t = Math.min(1, p.age / p.lifetime);
+      const sx = (this.projScratch.x + 1) * 0.5 * w + p.offsetX;
+      const sy = (1 - this.projScratch.y) * 0.5 * h - 12 - t * 44;
+      const alpha = t < 0.68 ? 1 : Math.max(0, 1 - (t - 0.68) / 0.32);
+
+      // Subtle pop-in scale punch for Starlight Lance & Just Guard reflections
+      const popScale =
+        p.isCrit && t < 0.16 ? 1.38 - (t / 0.16) * 0.38 : 1.0;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(sx, sy);
+      if (popScale !== 1.0) {
+        ctx.scale(popScale, popScale);
+      }
+      ctx.font = p.isCrit
+        ? '800 19px ui-monospace, SFMono-Regular, Menlo, monospace'
+        : '700 14px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.lineWidth = p.isCrit ? 4.0 : 3.2;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(10, 18, 34, 0.92)';
+
+      const text = p.isCrit ? `${p.amount}!` : `${p.amount}`;
+      ctx.strokeText(text, 0, 0);
+      ctx.fillStyle = p.isCrit ? '#fde047' : '#ffffff';
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  private renderMiniRadar(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    playerYaw: number,
+    blips: readonly RadarBlipSlot[],
+    blipCount: number,
+  ): void {
+    const r = RADAR_RADIUS_PX;
+    const cx = Math.max(r + 12, Math.min(w - r - 12, w - 74));
+    const cy = 128;
+
+    ctx.save();
+
+    // Translucent dark navy radar disc
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(11, 20, 38, 0.8)';
+    ctx.fill();
+
+    // Subtle forward FOV wedge (±32° pointing UP)
+    const fovHalf = (32 * Math.PI) / 180;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r - 1, -Math.PI * 0.5 - fovHalf, -Math.PI * 0.5 + fovHalf);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(56, 228, 255, 0.1)';
+    ctx.fill();
+
+    // Inner range ring (160m) & crosshair gridlines
+    ctx.strokeStyle = 'rgba(253, 230, 138, 0.17)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - r + 5, cy);
+    ctx.lineTo(cx + r - 5, cy);
+    ctx.moveTo(cx, cy - r + 5);
+    ctx.lineTo(cx, cy + r - 5);
+    ctx.stroke();
+
+    // Outer amber bezel (320m boundary)
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(253, 230, 138, 0.48)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Head-up horizontal basis from Three.js YXZ yaw (at yaw=0: forward=(0,-1), right=(1,0))
+    const sinY = Math.sin(playerYaw);
+    const cosY = Math.cos(playerYaw);
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+    const rightX = cosY;
+    const rightZ = -sinY;
+
+    const maxPlotR = r - 5;
+    const scale = maxPlotR / RADAR_MAX_RANGE_M;
+
+    for (let i = 0; i < blipCount; i++) {
+      const b = blips[i];
+      const relRight = b.dx * rightX + b.dz * rightZ;
+      const relForward = b.dx * fwdX + b.dz * fwdZ;
+
+      let px = relRight * scale;
+      let py = -relForward * scale; // Forward = UP (-Y on 2D canvas)
+      const plotLen = Math.hypot(px, py);
+      if (plotLen > maxPlotR && plotLen > 1e-6) {
+        // Clamp out-of-range hostiles cleanly onto the outer radar rim
+        const k = maxPlotR / plotLen;
+        px *= k;
+        py *= k;
+      }
+
+      const ex = cx + px;
+      const ey = cy + py;
+      const fillColor = b.isHardLocked
+        ? '#fbbf24'
+        : b.isBoss
+          ? '#e879f9'
+          : '#f87171';
+      const symSize = b.isBoss ? 5.0 : b.isHardLocked ? 4.2 : 3.4;
+
+      ctx.fillStyle = fillColor;
+      ctx.strokeStyle = 'rgba(10, 18, 34, 0.92)';
+      ctx.lineWidth = 1.2;
+
+      if (b.dy >= RADAR_ALTITUDE_THRESHOLD_M) {
+        // Higher than player (+15m or more): upward triangle ▲
+        ctx.beginPath();
+        ctx.moveTo(ex, ey - symSize);
+        ctx.lineTo(ex + symSize * 0.92, ey + symSize * 0.8);
+        ctx.lineTo(ex - symSize * 0.92, ey + symSize * 0.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (b.dy <= -RADAR_ALTITUDE_THRESHOLD_M) {
+        // Lower than player (-15m or less): downward triangle ▼
+        ctx.beginPath();
+        ctx.moveTo(ex, ey + symSize);
+        ctx.lineTo(ex + symSize * 0.92, ey - symSize * 0.8);
+        ctx.lineTo(ex - symSize * 0.92, ey - symSize * 0.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        // Same altitude band: circle ●
+        ctx.beginPath();
+        ctx.arc(ex, ey, symSize * 0.82, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Center player cyan chevron pointing straight UP
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 6);
+    ctx.lineTo(cx + 4.5, cy + 4.5);
+    ctx.lineTo(cx, cy + 2);
+    ctx.lineTo(cx - 4.5, cy + 4.5);
+    ctx.closePath();
+    ctx.fillStyle = '#38e4ff';
+    ctx.strokeStyle = 'rgba(10, 18, 34, 0.92)';
+    ctx.lineWidth = 1.3;
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle range caption below radar disc
+    ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+    ctx.fillText('320M', cx, cy + r + 4);
+
+    ctx.restore();
   }
 
   public dispose(): void {
+    this.clearPopups();
     this.clear();
     if (this.canvas.parentElement === this.container) {
       this.container.removeChild(this.canvas);

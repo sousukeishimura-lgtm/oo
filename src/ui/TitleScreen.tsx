@@ -1,19 +1,30 @@
 import { useEffect } from 'react';
 import type {
   DifficultyLevel,
+  DifficultyRecord,
   GameSettings,
   QualityPreset,
 } from '../types/game';
 
 interface TitleScreenProps {
   settings: GameSettings;
+  record: DifficultyRecord;
   onStart: () => void;
   onUpdateQuality: (quality: QualityPreset) => void;
   onUpdateDifficulty: (difficulty: DifficultyLevel) => void;
 }
 
+function formatBestTime(sec: number | null): string {
+  if (sec === null || !Number.isFinite(sec)) return '--:--';
+  const clamped = Math.max(0, Math.floor(sec));
+  const mins = Math.floor(clamped / 60);
+  const rem = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
 export function TitleScreen({
   settings,
+  record,
   onStart,
   onUpdateQuality,
   onUpdateDifficulty,
@@ -147,6 +158,39 @@ export function TitleScreen({
             })}
           </div>
         </div>
+
+        {/* Active Difficulty Personal Best Strip (shown only after at least one recorded run) */}
+        {(record.bestScore > 0 || record.bestRank !== null) && (
+          <div
+            className="mt-5 inline-flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 border border-amber-300/35 text-xs tracking-[0.14em] uppercase tabular-nums"
+            style={{ backgroundColor: 'rgba(11, 20, 38, 0.8)' }}
+            data-testid="title-best-record"
+          >
+            <span className="text-slate-400 font-semibold">
+              {settings.difficulty} BEST
+            </span>
+            <span className="text-slate-200">
+              SCORE{' '}
+              <strong className="font-mono text-amber-300">
+                {record.bestScore.toLocaleString()}
+              </strong>
+            </span>
+            {record.bestRank && (
+              <span className="text-slate-200">
+                RANK{' '}
+                <strong className="font-mono text-sky-300">
+                  {record.bestRank}
+                </strong>
+              </span>
+            )}
+            <span className="text-slate-200">
+              TIME{' '}
+              <strong className="font-mono text-emerald-300">
+                {formatBestTime(record.bestTimeSec)}
+              </strong>
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Bottom safe-margin flat borderless control hint line */}

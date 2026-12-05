@@ -16,17 +16,22 @@ import {
   ProjectileSystem,
 } from '../entities/ProjectileSystem';
 import type {
+  GameRecords,
   GameSettings,
   GameState,
   HudSnapshot,
   ProjectedEnemyMarker,
   ResultSummary,
 } from '../types/game';
+import { recordRunResult } from '../config/recordsStorage';
 import { WorldBuilder } from '../world/WorldBuilder';
-import { TargetOverlayRenderer } from '../ui/TargetOverlayRenderer';
+import {
+  type RadarBlipSlot,
+  TargetOverlayRenderer,
+} from '../ui/TargetOverlayRenderer';
 import { InputManager } from './InputManager';
 import { PoolManager } from './PoolManager';
-import { SoundEngine } from './SoundEngine';
+import { type BgmMode, SoundEngine } from './SoundEngine';
 import { buildResultSummary } from './combatRules';
 
 function detectSoftwareWebGL(): boolean {
@@ -58,6 +63,7 @@ export class GameEngine {
   private readonly sound: SoundEngine;
   private readonly input: InputManager;
   private readonly onHudUpdate: (snapshot: HudSnapshot) => void;
+  private readonly onRecordsUpdated?: (records: GameRecords) => void;
   private readonly isSoftwareGl: boolean;
 
   private settings: GameSettings;
@@ -66,6 +72,8 @@ export class GameEngine {
   private timeScale = 1.0;
   private hitStopTimer = 0;
   private pendingBossVictory = false;
+  private bossOutroTimer = 0;
+  private bossWarningTimer = 0;
   private countdownTimer = 0;
   private lastCountdownStep = 0;
   private flyBannerTimer = 0;
@@ -93,6 +101,7 @@ export class GameEngine {
   private softLockEnemyId: number | null = null;
   private readonly projectedMarkers: ProjectedEnemyMarker[] = [];
   private projectedMarkerCount = 0;
+  private readonly radarBlips: RadarBlipSlot[] = [];
   private resultSummary: ResultSummary | null = null;
 
   public constructor(
@@ -100,9 +109,11 @@ export class GameEngine {
     onHudUpdate: (snapshot: HudSnapshot) => void,
     initialSettings: GameSettings = DEFAULT_SETTINGS,
     autostart = false,
+    onRecordsUpdated?: (records: GameRecords) => void,
   ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
+    this.onRecordsUpdated = onRecordsUpdated;
     this.settings = { ...initialSettings };
     this.isSoftwareGl = detectSoftwareWebGL();
 
@@ -150,7 +161,21 @@ export class GameEngine {
     this.enemies.setDifficulty(this.settings.difficulty);
     this.projectiles = new ProjectileSystem(this.scene, this.pools);
     this.targetOverlay = new TargetOverlayRenderer(this.container);
-    this.sound = new SoundEngine(this.settings.masterVolume);
+    this.sound = new SoundEngine(
+      this.settings.masterVolume,
+      this.settings.bgmVolume,
+    );
+
+    // Pre-allocate Zero-GC radar blip slots matching the full enemy roster
+    for (let i = 0; i < 16; i++) {
+      this.radarBlips.push({
+        dx: 0,
+        dy: 0,
+        dz: 0,
+        isBoss: false,
+        isHardLocked: false,
+      });
+    }
 
     this.input = new InputManager(canvas, {
       onPointerLockChange: this.handlePointerLockChange,
@@ -241,6 +266,7 @@ export class GameEngine {
     this.input.clearState();
     this.input.exitPointerLock();
     this.sound.stopLanceCharge();
+    this.sound.setBgmMode('NONE');
     this.sound.setMuted(false);
     this.sound.updateWind(0, false, false);
     this.player.resetToSpawn();
@@ -251,13 +277,17 @@ export class GameEngine {
     this.lastCountdownStep = 0;
     this.flyBannerTimer = 0;
     this.waveClearTimer = 0;
+    this.hitStopTimer = 0;
     this.pendingBossVictory = false;
+    this.bossOutroTimer = 0;
+    this.bossWarningTimer = 0;
     this.timeScale = 1.0;
     this.hadPointerLockInPlay = false;
     this.resultSummary = null;
     this.hardLockEnemyId = null;
     this.softLockEnemyId = null;
     this.projectedMarkerCount = 0;
+    this.targetOverlay.clearPopups();
     this.targetOverlay.clear();
     this.setState('TITLE');
     this.updateTitleCamera();
@@ -278,6 +308,9 @@ export class GameEngine {
     }
     if (typeof partial.masterVolume === 'number') {
       this.sound.setMasterVolume(this.settings.masterVolume);
+    }
+    if (typeof partial.bgmVolume === 'number') {
+      this.sound.setBgmVolume(this.settings.bgmVolume);
     }
   }
 
@@ -327,6 +360,7 @@ export class GameEngine {
 
   private resetCombatSession(): void {
     this.sound.stopLanceCharge();
+    this.sound.setBgmMode('NONE');
     this.player.resetToSpawn();
     this.input.clearState();
     this.projectiles.clearAll();
@@ -335,6 +369,8 @@ export class GameEngine {
     this.timeScale = 1.0;
     this.hitStopTimer = 0;
     this.pendingBossVictory = false;
+    this.bossOutroTimer = 0;
+    this.bossWarningTimer = 0;
     this.waveClearTimer = 0;
     this.currentWave = 1;
     this.combatScore = 0;
@@ -349,6 +385,7 @@ export class GameEngine {
     this.hardLockEnemyId = null;
     this.softLockEnemyId = null;
     this.resultSummary = null;
+    this.targetOverlay.clearPopups();
 
     this.enemies.setDifficulty(this.settings.difficulty);
     this.enemies.spawnWave(1, this.player.position);
@@ -371,6 +408,24 @@ export class GameEngine {
     }
   }
 
+  private syncBgmMode(): void {
+    let desired: BgmMode = 'NONE';
+    if (
+      (this.state === 'PLAYING' || this.state === 'WAVE_CLEAR') &&
+      !this.pendingBossVictory &&
+      this.bossOutroTimer <= 0
+    ) {
+      if (this.currentWave >= WAVE_DEFINITIONS.length) {
+        desired = this.enemies.getBossPhase() === 2 ? 'BOSS_P2' : 'BOSS_P1';
+      } else {
+        desired = 'NORMAL';
+      }
+    }
+    if (this.sound.getBgmMode() !== desired) {
+      this.sound.setBgmMode(desired);
+    }
+  }
+
   private setState(next: GameState): void {
     this.state = next;
     if (next === 'TITLE') {
@@ -382,6 +437,7 @@ export class GameEngine {
     } else {
       document.body.dataset.state = 'playing';
     }
+    this.syncBgmMode();
     this.emitHudSnapshot();
   }
 
@@ -516,17 +572,33 @@ export class GameEngine {
     const dt = clampedRawDt * this.timeScale;
 
     // 2. Hitstop handling (real-time timers tick, simulation pauses)
-    if (this.hitStopTimer > 0) {
+    if (this.state !== 'PAUSED' && this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - clampedRawDt);
       if (this.hitStopTimer <= 0 && this.pendingBossVictory && this.state === 'PLAYING') {
+        // Stage 2 of boss defeat: 0.9s real-time slow-motion outro before Victory ResultScreen
         this.pendingBossVictory = false;
-        this.triggerEndState(true);
+        this.bossOutroTimer = LOOP_CONFIG.BOSS_OUTRO_DURATION;
+        this.timeScale = LOOP_CONFIG.END_SLOWMO_SCALE;
+        this.projectiles.clearAll();
+        this.sound.setBgmMode('NONE');
       }
     } else {
       this.stepSimulation(dt, clampedRawDt);
     }
 
-    // 9. Render 3D scene + synchronous 60FPS 2D target/lock-on overlay
+    // Real-time countdown for Stage 2 boss slow-motion outro (strictly uses clampedRawDt, never scaled dt)
+    if (this.state === 'PLAYING' && this.bossOutroTimer > 0) {
+      this.bossOutroTimer = Math.max(0, this.bossOutroTimer - clampedRawDt);
+      if (this.bossOutroTimer <= 0) {
+        this.triggerEndState(true);
+      }
+    }
+
+    if (this.state !== 'PAUSED') {
+      this.targetOverlay.updatePopups(clampedRawDt);
+    }
+
+    // 9. Render 3D scene + synchronous 60FPS 2D target/radar/damage overlay
     if (!this.webglContextLost) {
       this.renderer.render(this.scene, this.camera);
     }
@@ -543,11 +615,17 @@ export class GameEngine {
   };
 
   private readonly combatEvents: ProjectileCombatEvents = {
-    onEnemyDamaged: (enemyId, damage, stunSec) => {
+    onEnemyDamaged: (enemyId, damage, stunSec, hitPos, isCrit) => {
       this.hitMarkerTimer = MAGIC_CONFIG.HIT_MARKER_DURATION;
       this.sound.playHit();
+      this.targetOverlay.spawnDamageNumber(hitPos, damage, isCrit);
       const result = this.enemies.applyDamage(enemyId, damage, stunSec);
       if (!result) return;
+
+      if (result.isBoss && !result.killed) {
+        // Seamless BGM shift if boss crossed into Phase 2 (<= 50% HP)
+        this.syncBgmMode();
+      }
 
       if (stunSec > 0) {
         this.hitStopTimer = Math.max(this.hitStopTimer, 0.05);
@@ -567,10 +645,12 @@ export class GameEngine {
         }
 
         if (result.isBoss && this.state === 'PLAYING') {
-          // Dramatic 0.14s boss-kill hitstop + 0.65 camera shake before transitioning to VICTORY
+          // Stage 1: 0.14s boss-kill hitstop + 0.65 camera shake + clear hostile shots
           this.hitStopTimer = Math.max(this.hitStopTimer, 0.14);
           this.player.addCameraShake(0.65);
           this.pendingBossVictory = true;
+          this.projectiles.clearAll();
+          this.sound.setBgmMode('NONE');
         } else {
           this.hitStopTimer = Math.max(this.hitStopTimer, 0.03);
           this.player.addCameraShake(0.22);
@@ -578,7 +658,10 @@ export class GameEngine {
       }
     },
     onPlayerDamaged: (damage, guarded) => {
-      if (this.state !== 'PLAYING') return;
+      // Complete invulnerability protection during boss defeat hitstop & slow-motion outro
+      if (this.state !== 'PLAYING' || this.pendingBossVictory || this.bossOutroTimer > 0) {
+        return;
+      }
       this.damageFlashTimer = guarded ? 0.12 : 0.25;
       this.sound.playPlayerDamage(guarded);
       if (!guarded) {
@@ -591,7 +674,9 @@ export class GameEngine {
       }
     },
     onJustGuard: () => {
-      if (this.state !== 'PLAYING') return;
+      if (this.state !== 'PLAYING' || this.pendingBossVictory || this.bossOutroTimer > 0) {
+        return;
+      }
       this.justGuardCount += 1;
       this.justGuardBannerTimer = MAGIC_CONFIG.JUST_GUARD_BANNER_DURATION;
       this.hitStopTimer = Math.max(this.hitStopTimer, MAGIC_CONFIG.JUST_GUARD_HITSTOP);
@@ -621,6 +706,9 @@ export class GameEngine {
     }
     if (this.damageFlashTimer > 0) {
       this.damageFlashTimer = Math.max(0, this.damageFlashTimer - rawDt);
+    }
+    if (this.bossWarningTimer > 0) {
+      this.bossWarningTimer = Math.max(0, this.bossWarningTimer - rawDt);
     }
     if (this.comboTimer > 0) {
       this.comboTimer = Math.max(0, this.comboTimer - dt);
@@ -761,11 +849,16 @@ export class GameEngine {
     const playerTelemetry = this.player.getTelemetry();
     this.sound.updateWind(playerTelemetry.speed, playerTelemetry.isBoosting, true);
 
-    // 5. Enemy AI
-    if (this.state === 'PLAYING') {
+    // 5. Enemy AI (halted during boss defeat slow-mo outro so escorts never interfere)
+    if (
+      this.state === 'PLAYING' &&
+      !this.pendingBossVictory &&
+      this.bossOutroTimer <= 0
+    ) {
       this.enemies.update(dt, this.player.position, this.player.velocity, {
         spawnEnemyProjectile: (params) => {
           this.projectiles.spawnEnemyProjectile(params);
+          this.sound.playEnemyFire(params.kind);
         },
         fireBossAstralCannon: (origin, direction) => {
           this.sound.playLanceFire();
@@ -784,6 +877,8 @@ export class GameEngine {
           this.sound.playEnemyTelegraph(isBoss);
         },
       });
+    } else if (this.state === 'PLAYING' && this.bossOutroTimer > 0) {
+      this.enemies.updateDyingOnly(dt);
     }
 
     // 6. Projectiles & CCD collision
@@ -791,7 +886,7 @@ export class GameEngine {
       dt,
       this.player.position,
       this.player.forwardDir,
-      this.player.isInvulnerable(),
+      this.player.isInvulnerable() || this.pendingBossVictory || this.bossOutroTimer > 0,
       this.player.isBarrierActive(),
       this.player.getBarrierElapsed(),
       this.enemies,
@@ -805,14 +900,20 @@ export class GameEngine {
     // Update 3D->2D enemy projections & soft-lock
     this.updateEnemyHudProjections();
 
-    // Check Wave Clear / Victory transition
-    if (this.state === 'PLAYING' && this.enemies.getAliveCount() === 0) {
+    // Check Wave Clear / Victory transition (respect pendingBossVictory & bossOutroTimer)
+    if (
+      this.state === 'PLAYING' &&
+      !this.pendingBossVictory &&
+      this.bossOutroTimer <= 0 &&
+      this.enemies.getAliveCount() === 0
+    ) {
       if (this.currentWave >= WAVE_DEFINITIONS.length) {
         this.triggerEndState(true);
       } else {
         this.waveClearTimer = LOOP_CONFIG.WAVE_CLEAR_DURATION;
         this.player.heal(RESOURCE_CONFIG.WAVE_CLEAR_HEAL);
         this.projectiles.clearAll();
+        this.targetOverlay.clearPopups();
         this.setState('WAVE_CLEAR');
       }
     } else if (this.state === 'WAVE_CLEAR') {
@@ -821,6 +922,10 @@ export class GameEngine {
         this.waveClearTimer = 0;
         this.currentWave += 1;
         this.enemies.spawnWave(this.currentWave, this.player.position);
+        if (this.currentWave === WAVE_DEFINITIONS.length) {
+          this.bossWarningTimer = LOOP_CONFIG.BOSS_WARNING_DURATION;
+          this.sound.playBossWarning();
+        }
         this.setState('PLAYING');
       }
     }
@@ -878,26 +983,57 @@ export class GameEngine {
       this.state === 'WAVE_CLEAR' ||
       this.state === 'PAUSED'
     ) {
-      this.targetOverlay.render(this.projectedMarkers, this.projectedMarkerCount);
+      const enemies = this.enemies.getEnemies();
+      const px = this.player.position.x;
+      const py = this.player.position.y;
+      const pz = this.player.position.z;
+      let blipCount = 0;
+      for (let i = 0; i < enemies.length && blipCount < this.radarBlips.length; i++) {
+        const e = enemies[i];
+        if (!e.active || !e.alive) continue;
+        const slot = this.radarBlips[blipCount++];
+        slot.dx = e.position.x - px;
+        slot.dy = e.position.y - py;
+        slot.dz = e.position.z - pz;
+        slot.isBoss = e.archetype === 'BOSS';
+        slot.isHardLocked = e.id === this.hardLockEnemyId;
+      }
+
+      this.targetOverlay.render(
+        this.projectedMarkers,
+        this.projectedMarkerCount,
+        this.camera,
+        this.player.getYaw(),
+        this.radarBlips,
+        blipCount,
+      );
     } else {
       this.targetOverlay.clear();
     }
   }
 
   private triggerEndState(victory: boolean): void {
+    this.pendingBossVictory = false;
+    this.bossOutroTimer = 0;
+    this.hitStopTimer = 0;
+    this.bossWarningTimer = 0;
     this.timeScale = LOOP_CONFIG.END_SLOWMO_SCALE;
     this.input.clearState();
     this.input.exitPointerLock();
     this.sound.stopLanceCharge();
+    this.sound.setBgmMode('NONE');
     this.sound.updateWind(0, false, false);
     this.hadPointerLockInPlay = false;
     this.projectiles.clearAll();
+    this.targetOverlay.clearPopups();
     if (victory) {
       // Clear any remaining escort enemies smoothly
       this.enemies.clearAll();
     }
-    this.resultSummary = buildResultSummary({
+
+    const baseSummary = buildResultSummary({
       victory,
+      difficulty: this.settings.difficulty,
       combatScore: this.combatScore,
       justGuardCount: this.justGuardCount,
       remainingHp: this.player.getHp(),
@@ -905,6 +1041,15 @@ export class GameEngine {
       enemiesDefeated: this.enemiesDefeated,
       wavesCleared: victory ? WAVE_DEFINITIONS.length : this.currentWave - 1,
     });
+
+    const merged = recordRunResult(this.settings.difficulty, baseSummary);
+    this.resultSummary = {
+      ...baseSummary,
+      isNewBestScore: merged.isNewBestScore,
+      isNewBestTime: merged.isNewBestTime,
+    };
+    this.onRecordsUpdated?.(merged.records);
+
     this.setState(victory ? 'VICTORY' : 'GAME_OVER');
   }
 
@@ -916,11 +1061,6 @@ export class GameEngine {
       countdownText = String(Math.max(1, countdownNumber));
     } else if (this.state === 'PLAYING' && this.flyBannerTimer > 0) {
       countdownText = 'FLY!';
-    }
-
-    const markersCopy: ProjectedEnemyMarker[] = [];
-    for (let i = 0; i < this.projectedMarkerCount; i++) {
-      markersCopy.push({ ...this.projectedMarkers[i] });
     }
 
     this.onHudUpdate({
@@ -968,10 +1108,10 @@ export class GameEngine {
       hitMarkerTimer: this.hitMarkerTimer,
       justGuardBannerTimer: this.justGuardBannerTimer,
       damageFlashTimer: this.damageFlashTimer,
+      bossWarningTimer: this.bossWarningTimer,
       reticleSpread: t.reticleSpread,
       hardLockEnemyId: this.hardLockEnemyId,
       softLockEnemyId: this.softLockEnemyId,
-      enemyMarkers: markersCopy,
       bossInfo: this.enemies.getBossHudInfo(),
       resultSummary: this.resultSummary,
     });

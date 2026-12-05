@@ -8,6 +8,8 @@ export const LOOP_CONFIG = {
   COUNTDOWN_DURATION: 3.0,
   FLY_BANNER_DURATION: 0.65,
   WAVE_CLEAR_DURATION: 3.0,
+  BOSS_WARNING_DURATION: 2.2,
+  BOSS_OUTRO_DURATION: 0.9,
   END_SLOWMO_SCALE: 0.25,
   SOFTWARE_GL_PAUSE_MS: 80,
 } as const;
@@ -275,6 +277,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   mouseSensitivity: 1.0,
   invertY: false,
   masterVolume: 0.8,
+  bgmVolume: 0.55,
   quality: 'HIGH',
   difficulty: 'NORMAL',
 };
