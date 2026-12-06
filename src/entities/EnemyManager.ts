@@ -11,6 +11,7 @@ import {
   WORLD_COLORS,
 } from '../config/constants';
 import {
+  _tmpMat1,
   _tmpVec1,
   _tmpVec2,
   _tmpVec3,
@@ -125,6 +126,19 @@ const MAX_CONCURRENT_ATTACKERS = 3;
 const DYING_DURATION = 0.36;
 const HIT_FLASH_DURATION = 0.06;
 
+const BOSS_ATTACK_POOL_P1: readonly BossAttackKind[] = ['ARCANE_RING', 'HOMING_SPEARS'];
+const BOSS_ATTACK_POOL_P2: readonly BossAttackKind[] = [
+  'ARCANE_RING',
+  'HOMING_SPEARS',
+  'ASTRAL_CANNON',
+];
+const SOLARIS_ATTACK_POOL_P1: readonly BossAttackKind[] = ['SOLAR_FLARE', 'JUDGEMENT_RAY'];
+const SOLARIS_ATTACK_POOL_P2: readonly BossAttackKind[] = [
+  'SOLAR_FLARE',
+  'JUDGEMENT_RAY',
+  'SUNBURST_NOVA',
+];
+
 function isBossArchetype(archetype: EnemyArchetype): boolean {
   return archetype === 'BOSS' || archetype === 'BOSS_SOLARIS';
 }
@@ -133,10 +147,23 @@ export class EnemyManager {
   private readonly scene: THREE.Scene;
   private readonly pools: PoolManager;
   private readonly enemies: EnemyEntity[] = [];
+  private readonly enemyById: (EnemyEntity | undefined)[] = [];
   private readonly lockCandidates: LockCandidate[] = [];
   private readonly dirToPlayer = new THREE.Vector3();
   private readonly laserEnd = new THREE.Vector3();
   private readonly hitFromDirScratch = new THREE.Vector3();
+  private readonly spawnProjScratch: Parameters<EnemyAttackCallbacks['spawnEnemyProjectile']>[0] = {
+    kind: 'ENEMY_BOLT',
+    origin: new THREE.Vector3(),
+    direction: new THREE.Vector3(),
+    speed: 0,
+    damage: 0,
+    radius: 0,
+    maxRange: 0,
+    homingTurnRate: 0,
+    sourceEnemyId: 0,
+    launchDelay: 0,
+  };
   private readonly boundaryScratch: FlightBoundaryResult = {
     x: 0,
     y: 0,
@@ -184,7 +211,7 @@ export class EnemyManager {
       rig.root.visible = false;
       this.scene.add(rig.root);
 
-      this.enemies.push({
+      const entity: EnemyEntity = {
         id: this.nextEntityId++,
         archetype,
         active: false,
@@ -217,7 +244,9 @@ export class EnemyManager {
         currentBossAttack: archetype === 'BOSS_SOLARIS' ? 'SOLAR_FLARE' : 'ARCANE_RING',
         warningLaserHandle: -1,
         rig,
-      });
+      };
+      this.enemies.push(entity);
+      this.enemyById[entity.id] = entity;
 
       this.lockCandidates.push({
         id: 0,
@@ -242,6 +271,7 @@ export class EnemyManager {
       e.active = false;
       e.alive = false;
       e.burstRemaining = 0;
+      e.burstTimer = 0;
       e.dashTimer = 0;
       e.breakTimer = 0;
       e.rig.root.visible = false;
@@ -370,12 +400,8 @@ export class EnemyManager {
 
   public getEnemyById(id: number | null): EnemyEntity | null {
     if (id === null) return null;
-    for (let i = 0; i < this.enemies.length; i++) {
-      if (this.enemies[i].id === id && this.enemies[i].active && this.enemies[i].alive) {
-        return this.enemies[i];
-      }
-    }
-    return null;
+    const e = this.enemyById[id];
+    return e && e.active && e.alive ? e : null;
   }
 
   public getAliveCount(): number {
@@ -423,6 +449,8 @@ export class EnemyManager {
     enemy.aiState = 'STUNNED';
     enemy.stunTimer = Math.max(enemy.stunTimer, BLADE_ATTACK_CONFIG.COUNTER_STUN_SEC);
     enemy.breakTimer = Math.max(enemy.breakTimer, BLADE_ATTACK_CONFIG.COUNTER_STUN_SEC);
+    enemy.burstRemaining = 0;
+    enemy.burstTimer = 0;
     enemy.dashTimer = 0;
     enemy.rig.telegraphCircle.visible = false;
     if (enemy.warningLaserHandle !== -1) {
@@ -542,6 +570,7 @@ export class EnemyManager {
       enemy.aiState = 'DYING';
       enemy.dyingTimer = DYING_DURATION;
       enemy.burstRemaining = 0;
+      enemy.burstTimer = 0;
       enemy.dashTimer = 0;
       enemy.rig.telegraphCircle.visible = false;
       if (enemy.rig.shieldMesh) enemy.rig.shieldMesh.visible = false;
@@ -606,6 +635,7 @@ export class EnemyManager {
       enemy.aiState = 'STUNNED';
       enemy.stunTimer = Math.max(enemy.stunTimer, totalStun);
       enemy.burstRemaining = 0;
+      enemy.burstTimer = 0;
       enemy.dashTimer = 0;
       enemy.rig.telegraphCircle.visible = false;
       if (enemy.warningLaserHandle !== -1) {
@@ -674,6 +704,11 @@ export class EnemyManager {
     }
 
     const hardCooldownMult = this.difficulty === 'HARD' ? 0.82 : 1.0;
+    const stunDrag = Math.exp(-4.5 * dt);
+    const telegraphDrag = Math.exp(-3.5 * dt);
+    const evadeDamp = expDampFactor(6.5, dt);
+    const approachDamp = expDampFactor(3.8, dt);
+    const orbitDamp = expDampFactor(4.0, dt);
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -731,41 +766,97 @@ export class EnemyManager {
         e.attackCooldown = Math.max(0, e.attackCooldown - dt);
       }
 
-      // Active multi-shot burst queue (Warden 3-round burst & Solaris 3-beam Judgement Ray)
+      // Active multi-shot burst queue (Warden 3-round burst & Solaris 3-beam Judgement Ray with follow-up telegraph)
       if (e.burstRemaining > 0 && e.aiState !== 'STUNNED') {
         e.burstTimer -= dt;
-        if (e.burstTimer <= 0) {
-          e.burstRemaining--;
-          if (e.archetype === 'WARDEN') {
+        if (e.archetype === 'WARDEN') {
+          if (e.burstTimer <= 0) {
+            e.burstRemaining--;
             e.burstTimer = WARDEN_DEFENSE_CONFIG.BURST_INTERVAL_SEC;
             _tmpVec2.copy(playerPos).sub(e.position);
             safeNormalize(_tmpVec2);
-            callbacks.spawnEnemyProjectile({
-              kind: 'ENEMY_BOLT',
-              origin: e.position,
-              direction: _tmpVec2,
-              speed: cfg.projectileSpeed,
-              damage: cfg.projectileDamage,
-              radius: cfg.projectileRadius,
-              maxRange: 250,
-              homingTurnRate: 0,
-              sourceEnemyId: e.id,
-              launchDelay: 0,
-            });
-          } else if (e.archetype === 'BOSS_SOLARIS') {
-            e.burstTimer = SOLARIS_ATTACK_CONFIG.JUDGEMENT_BEAM_INTERVAL;
-            // Lead slight offset on follow-up beams so player can weave through
-            _tmpVec2.copy(playerPos).addScaledVector(playerVel, 0.14).sub(e.position);
-            safeNormalize(_tmpVec2);
-            callbacks.fireSolarisJudgementBeam(e.position, _tmpVec2);
+            this.emitProjectile(
+              callbacks,
+              'ENEMY_BOLT',
+              e.position,
+              _tmpVec2,
+              cfg.projectileSpeed,
+              cfg.projectileDamage,
+              cfg.projectileRadius,
+              250,
+              0,
+              e.id,
+              0,
+            );
+          }
+        } else if (e.archetype === 'BOSS_SOLARIS') {
+          if (e.burstTimer <= 0) {
+            e.burstRemaining--;
+            callbacks.fireSolarisJudgementBeam(e.position, e.aimDir);
+            if (e.burstRemaining > 0) {
+              e.burstTimer = SOLARIS_ATTACK_CONFIG.JUDGEMENT_FOLLOWUP_TELEGRAPH;
+              if (e.warningLaserHandle === -1) {
+                e.warningLaserHandle = this.pools.acquireWarningLaser();
+              }
+              _tmpVec2.copy(playerPos).addScaledVector(playerVel, 0.14).sub(e.position);
+              safeNormalize(_tmpVec2);
+              e.aimDir.copy(_tmpVec2);
+              this.laserEnd
+                .copy(e.position)
+                .addScaledVector(e.aimDir, SOLARIS_ATTACK_CONFIG.JUDGEMENT_RANGE);
+              this.pools.updateWarningLaser(
+                e.warningLaserHandle,
+                e.position,
+                this.laserEnd,
+                WORLD_COLORS.SOLARIS_GOLD,
+                1.8,
+              );
+            } else if (e.warningLaserHandle !== -1) {
+              this.pools.releaseWarningLaser(e.warningLaserHandle);
+              e.warningLaserHandle = -1;
+            }
+          } else {
+            if (e.warningLaserHandle === -1) {
+              e.warningLaserHandle = this.pools.acquireWarningLaser();
+            }
+            if (e.burstTimer > SOLARIS_ATTACK_CONFIG.JUDGEMENT_FOLLOWUP_LOCK_WINDOW) {
+              _tmpVec2.copy(playerPos).addScaledVector(playerVel, 0.14).sub(e.position);
+              safeNormalize(_tmpVec2);
+              e.aimDir.copy(_tmpVec2);
+            }
+            const followupProgress = clamp(
+              1 - e.burstTimer / SOLARIS_ATTACK_CONFIG.JUDGEMENT_FOLLOWUP_TELEGRAPH,
+              0,
+              1,
+            );
+            this.laserEnd
+              .copy(e.position)
+              .addScaledVector(e.aimDir, SOLARIS_ATTACK_CONFIG.JUDGEMENT_RANGE);
+            const followupColor =
+              e.burstTimer <= SOLARIS_ATTACK_CONFIG.JUDGEMENT_FOLLOWUP_LOCK_WINDOW
+                ? 0xfef08a
+                : WORLD_COLORS.SOLARIS_GOLD;
+            this.pools.updateWarningLaser(
+              e.warningLaserHandle,
+              e.position,
+              this.laserEnd,
+              followupColor,
+              1.8 + followupProgress * 2.0,
+            );
           }
         }
       }
 
       // --- AI STATE MACHINE ---
       if (e.aiState === 'STUNNED') {
+        if (e.warningLaserHandle !== -1) {
+          this.pools.releaseWarningLaser(e.warningLaserHandle);
+          e.warningLaserHandle = -1;
+        }
+        e.burstRemaining = 0;
+        e.burstTimer = 0;
         e.stunTimer -= dt;
-        e.velocity.multiplyScalar(Math.exp(-4.5 * dt));
+        e.velocity.multiplyScalar(stunDrag);
         e.rig.bodyGroup.rotation.z = Math.sin(this.elapsedClock * 26) * 0.28;
         if (e.stunTimer <= 0) {
           e.rig.bodyGroup.rotation.z = 0;
@@ -785,7 +876,7 @@ export class EnemyManager {
         const totalTelegraph = this.getTelegraphDuration(e);
         const progress = clamp(1 - e.stateTimer / totalTelegraph, 0, 1);
 
-        e.velocity.multiplyScalar(Math.exp(-3.5 * dt));
+        e.velocity.multiplyScalar(telegraphDrag);
         e.rig.telegraphCircle.visible = true;
         e.rig.telegraphCircle.scale.setScalar(0.35 + progress * 0.95);
         e.rig.telegraphCircle.rotation.z += (3.5 + progress * 5.0) * dt;
@@ -862,7 +953,7 @@ export class EnemyManager {
         safeNormalize(_tmpVec2);
         _tmpVec2.multiplyScalar(e.orbitSign * cfg.speed * 1.45);
         _tmpVec2.y = Math.sin(this.elapsedClock * 3 + e.id) * 10;
-        e.velocity.lerp(_tmpVec2, expDampFactor(6.5, dt));
+        e.velocity.lerp(_tmpVec2, evadeDamp);
         if (e.stateTimer <= 0) {
           e.aiState = 'ORBIT_STRAFE';
         }
@@ -871,7 +962,7 @@ export class EnemyManager {
         if (distToPlayer > cfg.maxRange) {
           e.aiState = 'APPROACH';
           _tmpVec2.copy(this.dirToPlayer).multiplyScalar(cfg.speed * 1.12);
-          e.velocity.lerp(_tmpVec2, expDampFactor(3.8, dt));
+          e.velocity.lerp(_tmpVec2, approachDamp);
         } else {
           e.aiState = 'ORBIT_STRAFE';
           if (
@@ -902,11 +993,12 @@ export class EnemyManager {
               .addScaledVector(this.dirToPlayer, radialPush);
             _tmpVec3.y = vertVel;
 
-            e.velocity.lerp(_tmpVec3, expDampFactor(4.0, dt));
+            e.velocity.lerp(_tmpVec3, orbitDamp);
           }
 
           const canAttack =
             e.attackCooldown <= 0 &&
+            e.burstRemaining <= 0 &&
             (boss || activeAttackers < MAX_CONCURRENT_ATTACKERS);
           if (canAttack) {
             if (!boss) activeAttackers++;
@@ -942,16 +1034,17 @@ export class EnemyManager {
       e.position.set(deflected.x, deflected.y, deflected.z);
       e.velocity.set(deflected.vx, deflected.vy, deflected.vz);
 
-      // Update visual root & facingDir (model forward is -Z)
+      // Update visual root & facingDir (model forward is -Z; direct matrix lookAt avoids Object3D hierarchy walk)
       e.rig.root.position.copy(e.position);
       const faceDir =
-        e.aiState === 'TELEGRAPH' || e.aiState === 'ATTACK'
+        e.aiState === 'TELEGRAPH' || e.aiState === 'ATTACK' || e.burstRemaining > 0
           ? e.aimDir
           : this.dirToPlayer;
       e.facingDir.copy(faceDir);
       safeNormalize(e.facingDir);
       _tmpVec4.copy(e.position).sub(e.facingDir);
-      e.rig.root.lookAt(_tmpVec4);
+      _tmpMat1.lookAt(_tmpVec4, e.position, WORLD_UP);
+      e.rig.root.quaternion.setFromRotationMatrix(_tmpMat1);
     }
   }
 
@@ -979,7 +1072,8 @@ export class EnemyManager {
       _tmpVec1.copy(e.position).applyMatrix4(camera.matrixWorldInverse);
       const inFront = _tmpVec1.z < -0.5;
 
-      _tmpVec2.copy(e.position).project(camera);
+      // Project directly from view-space position (eliminates redundant matrixWorldInverse multiply)
+      _tmpVec2.copy(_tmpVec1).applyMatrix4(camera.projectionMatrix);
       let ndcX = _tmpVec2.x;
       let ndcY = _tmpVec2.y;
       if (!inFront) {
@@ -1001,7 +1095,7 @@ export class EnemyManager {
       const dxPx = (screenX - 0.5) * viewportW;
       const dyPx = (screenY - 0.5) * viewportH;
       const pixelDist = Math.hypot(dxPx, dyPx);
-      const offscreenAngleRad = Math.atan2(dyPx, dxPx);
+      const offscreenAngleRad = onScreen ? 0 : Math.atan2(dyPx, dxPx);
 
       const cand = this.lockCandidates[lockCandidateCount];
       cand.id = e.id;
@@ -1140,17 +1234,11 @@ export class EnemyManager {
     e.aimDir.copy(_tmpVec5);
 
     if (e.archetype === 'BOSS') {
-      const pool: readonly BossAttackKind[] =
-        e.bossPhase === 2
-          ? ['ARCANE_RING', 'HOMING_SPEARS', 'ASTRAL_CANNON']
-          : ['ARCANE_RING', 'HOMING_SPEARS'];
+      const pool = e.bossPhase === 2 ? BOSS_ATTACK_POOL_P2 : BOSS_ATTACK_POOL_P1;
       e.currentBossAttack = pool[e.bossAttackCursor % pool.length];
       e.bossAttackCursor++;
     } else if (e.archetype === 'BOSS_SOLARIS') {
-      const pool: readonly BossAttackKind[] =
-        e.bossPhase === 2
-          ? ['SOLAR_FLARE', 'JUDGEMENT_RAY', 'SUNBURST_NOVA']
-          : ['SOLAR_FLARE', 'JUDGEMENT_RAY'];
+      const pool = e.bossPhase === 2 ? SOLARIS_ATTACK_POOL_P2 : SOLARIS_ATTACK_POOL_P1;
       e.currentBossAttack = pool[e.bossAttackCursor % pool.length];
       e.bossAttackCursor++;
     }
@@ -1158,38 +1246,67 @@ export class EnemyManager {
     e.stateTimer = this.getTelegraphDuration(e);
   }
 
+  private emitProjectile(
+    callbacks: EnemyAttackCallbacks,
+    kind: ProjectileKind,
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    speed: number,
+    damage: number,
+    radius: number,
+    maxRange: number,
+    homingTurnRate: number,
+    sourceEnemyId: number,
+    launchDelay: number,
+  ): void {
+    const p = this.spawnProjScratch;
+    p.kind = kind;
+    p.origin = origin;
+    p.direction = direction;
+    p.speed = speed;
+    p.damage = damage;
+    p.radius = radius;
+    p.maxRange = maxRange;
+    p.homingTurnRate = homingTurnRate;
+    p.sourceEnemyId = sourceEnemyId;
+    p.launchDelay = launchDelay;
+    callbacks.spawnEnemyProjectile(p);
+  }
+
   private executeAttack(e: EnemyEntity, callbacks: EnemyAttackCallbacks): void {
     const cfg = ENEMY_CONFIGS[e.archetype];
 
     if (e.archetype === 'SCOUT') {
-      callbacks.spawnEnemyProjectile({
-        kind: 'ENEMY_BOLT',
-        origin: e.position,
-        direction: e.aimDir,
-        speed: cfg.projectileSpeed,
-        damage: cfg.projectileDamage,
-        radius: cfg.projectileRadius,
-        maxRange: 260,
-        homingTurnRate: 0,
-        sourceEnemyId: e.id,
-        launchDelay: 0,
-      });
+      this.emitProjectile(
+        callbacks,
+        'ENEMY_BOLT',
+        e.position,
+        e.aimDir,
+        cfg.projectileSpeed,
+        cfg.projectileDamage,
+        cfg.projectileRadius,
+        260,
+        0,
+        e.id,
+        0,
+      );
       return;
     }
 
     if (e.archetype === 'SNIPER') {
-      callbacks.spawnEnemyProjectile({
-        kind: 'ENEMY_SNIPE',
-        origin: e.position,
-        direction: e.aimDir,
-        speed: cfg.projectileSpeed,
-        damage: cfg.projectileDamage,
-        radius: cfg.projectileRadius,
-        maxRange: 340,
-        homingTurnRate: 0,
-        sourceEnemyId: e.id,
-        launchDelay: 0,
-      });
+      this.emitProjectile(
+        callbacks,
+        'ENEMY_SNIPE',
+        e.position,
+        e.aimDir,
+        cfg.projectileSpeed,
+        cfg.projectileDamage,
+        cfg.projectileRadius,
+        340,
+        0,
+        e.id,
+        0,
+      );
       this.pools.spawnMagicCircle(
         e.position,
         e.rig.root.quaternion,
@@ -1204,18 +1321,19 @@ export class EnemyManager {
 
     if (e.archetype === 'BLADE') {
       callbacks.onBladeDash?.();
-      callbacks.spawnEnemyProjectile({
-        kind: 'ENEMY_SLASH',
-        origin: e.position,
-        direction: e.aimDir,
-        speed: BLADE_ATTACK_CONFIG.DASH_SPEED + 18,
-        damage: cfg.projectileDamage,
-        radius: cfg.projectileRadius,
-        maxRange: BLADE_ATTACK_CONFIG.SLASH_RANGE,
-        homingTurnRate: 0,
-        sourceEnemyId: e.id,
-        launchDelay: 0,
-      });
+      this.emitProjectile(
+        callbacks,
+        'ENEMY_SLASH',
+        e.position,
+        e.aimDir,
+        BLADE_ATTACK_CONFIG.DASH_SPEED + 18,
+        cfg.projectileDamage,
+        cfg.projectileRadius,
+        BLADE_ATTACK_CONFIG.SLASH_RANGE,
+        0,
+        e.id,
+        0,
+      );
       this.pools.spawnMagicCircle(
         e.position,
         e.rig.root.quaternion,
@@ -1230,18 +1348,19 @@ export class EnemyManager {
 
     if (e.archetype === 'WARDEN') {
       // Fire shot 1 immediately and queue 2 more rounds at 0.22s intervals
-      callbacks.spawnEnemyProjectile({
-        kind: 'ENEMY_BOLT',
-        origin: e.position,
-        direction: e.aimDir,
-        speed: cfg.projectileSpeed,
-        damage: cfg.projectileDamage,
-        radius: cfg.projectileRadius,
-        maxRange: 250,
-        homingTurnRate: 0,
-        sourceEnemyId: e.id,
-        launchDelay: 0,
-      });
+      this.emitProjectile(
+        callbacks,
+        'ENEMY_BOLT',
+        e.position,
+        e.aimDir,
+        cfg.projectileSpeed,
+        cfg.projectileDamage,
+        cfg.projectileRadius,
+        250,
+        0,
+        e.id,
+        0,
+      );
       e.burstRemaining = WARDEN_DEFENSE_CONFIG.BURST_COUNT - 1;
       e.burstTimer = WARDEN_DEFENSE_CONFIG.BURST_INTERVAL_SEC;
       return;
@@ -1271,18 +1390,19 @@ export class EnemyManager {
             .addScaledVector(_tmpVec3, Math.sin(angle) * 0.14);
           safeNormalize(_tmpVec5);
 
-          callbacks.spawnEnemyProjectile({
-            kind: 'SOLARIS_FLARE',
-            origin: _tmpVec4,
-            direction: _tmpVec5,
-            speed: SOLARIS_ATTACK_CONFIG.FLARE_SPEED,
-            damage: SOLARIS_ATTACK_CONFIG.FLARE_DAMAGE,
-            radius: SOLARIS_ATTACK_CONFIG.FLARE_RADIUS,
-            maxRange: 360,
-            homingTurnRate: 0,
-            sourceEnemyId: e.id,
-            launchDelay: 0.05 * i,
-          });
+          this.emitProjectile(
+            callbacks,
+            'SOLARIS_FLARE',
+            _tmpVec4,
+            _tmpVec5,
+            SOLARIS_ATTACK_CONFIG.FLARE_SPEED,
+            SOLARIS_ATTACK_CONFIG.FLARE_DAMAGE,
+            SOLARIS_ATTACK_CONFIG.FLARE_RADIUS,
+            360,
+            0,
+            e.id,
+            0.05 * i,
+          );
         }
         return;
       }
@@ -1290,7 +1410,22 @@ export class EnemyManager {
       if (e.currentBossAttack === 'JUDGEMENT_RAY') {
         callbacks.fireSolarisJudgementBeam(e.position, e.aimDir);
         e.burstRemaining = SOLARIS_ATTACK_CONFIG.JUDGEMENT_BEAM_COUNT - 1;
-        e.burstTimer = SOLARIS_ATTACK_CONFIG.JUDGEMENT_BEAM_INTERVAL;
+        e.burstTimer = SOLARIS_ATTACK_CONFIG.JUDGEMENT_FOLLOWUP_TELEGRAPH;
+        if (e.burstRemaining > 0) {
+          if (e.warningLaserHandle === -1) {
+            e.warningLaserHandle = this.pools.acquireWarningLaser();
+          }
+          this.laserEnd
+            .copy(e.position)
+            .addScaledVector(e.aimDir, SOLARIS_ATTACK_CONFIG.JUDGEMENT_RANGE);
+          this.pools.updateWarningLaser(
+            e.warningLaserHandle,
+            e.position,
+            this.laserEnd,
+            WORLD_COLORS.SOLARIS_GOLD,
+            1.8,
+          );
+        }
         return;
       }
 
@@ -1308,33 +1443,35 @@ export class EnemyManager {
           .addScaledVector(_tmpVec3, Math.sin(a) * 0.34);
         safeNormalize(_tmpVec4);
 
-        callbacks.spawnEnemyProjectile({
-          kind: 'SOLARIS_SPEAR',
-          origin: e.position,
-          direction: _tmpVec4,
-          speed: SOLARIS_ATTACK_CONFIG.NOVA_SPEAR_SPEED,
-          damage: SOLARIS_ATTACK_CONFIG.NOVA_SPEAR_DAMAGE,
-          radius: 0.8,
-          maxRange: 360,
-          homingTurnRate: 0,
-          sourceEnemyId: e.id,
-          launchDelay: 0.04,
-        });
+        this.emitProjectile(
+          callbacks,
+          'SOLARIS_SPEAR',
+          e.position,
+          _tmpVec4,
+          SOLARIS_ATTACK_CONFIG.NOVA_SPEAR_SPEED,
+          SOLARIS_ATTACK_CONFIG.NOVA_SPEAR_DAMAGE,
+          0.8,
+          360,
+          0,
+          e.id,
+          0.04,
+        );
       }
 
       // Central golden reflectable core spear (Just Guard reflection -> 90 dmg + 2.0s stun)
-      callbacks.spawnEnemyProjectile({
-        kind: 'SOLARIS_CORE_SPEAR',
-        origin: e.position,
-        direction: e.aimDir,
-        speed: SOLARIS_ATTACK_CONFIG.NOVA_CORE_SPEED,
-        damage: SOLARIS_ATTACK_CONFIG.NOVA_CORE_DAMAGE,
-        radius: SOLARIS_ATTACK_CONFIG.NOVA_CORE_RADIUS,
-        maxRange: 380,
-        homingTurnRate: 1.8,
-        sourceEnemyId: e.id,
-        launchDelay: 0,
-      });
+      this.emitProjectile(
+        callbacks,
+        'SOLARIS_CORE_SPEAR',
+        e.position,
+        e.aimDir,
+        SOLARIS_ATTACK_CONFIG.NOVA_CORE_SPEED,
+        SOLARIS_ATTACK_CONFIG.NOVA_CORE_DAMAGE,
+        SOLARIS_ATTACK_CONFIG.NOVA_CORE_RADIUS,
+        380,
+        1.8,
+        e.id,
+        0,
+      );
       return;
     }
 
@@ -1356,18 +1493,19 @@ export class EnemyManager {
           .copy(e.position)
           .addScaledVector(_tmpVec2, Math.cos(angle) * ringRad)
           .addScaledVector(_tmpVec3, Math.sin(angle) * ringRad);
-        callbacks.spawnEnemyProjectile({
-          kind: 'BOSS_RING_ORB',
-          origin: _tmpVec4,
-          direction: e.aimDir,
-          speed: BOSS_ATTACK_CONFIG.RING_ORB_SPEED,
-          damage: BOSS_ATTACK_CONFIG.RING_ORB_DAMAGE,
-          radius: BOSS_ATTACK_CONFIG.RING_ORB_RADIUS,
-          maxRange: 340,
-          homingTurnRate: 0,
-          sourceEnemyId: e.id,
-          launchDelay: 0.14 + i * 0.08,
-        });
+        this.emitProjectile(
+          callbacks,
+          'BOSS_RING_ORB',
+          _tmpVec4,
+          e.aimDir,
+          BOSS_ATTACK_CONFIG.RING_ORB_SPEED,
+          BOSS_ATTACK_CONFIG.RING_ORB_DAMAGE,
+          BOSS_ATTACK_CONFIG.RING_ORB_RADIUS,
+          340,
+          0,
+          e.id,
+          0.14 + i * 0.08,
+        );
       }
       return;
     }
@@ -1383,18 +1521,19 @@ export class EnemyManager {
           .addScaledVector(WORLD_UP, i === 1 ? 3.5 : 0.8);
         _tmpVec4.copy(e.aimDir).addScaledVector(_tmpVec2, (i - 1) * 0.25);
         safeNormalize(_tmpVec4);
-        callbacks.spawnEnemyProjectile({
-          kind: 'BOSS_HOMING_SPEAR',
-          origin: _tmpVec3,
-          direction: _tmpVec4,
-          speed: BOSS_ATTACK_CONFIG.SPEAR_SPEED,
-          damage: BOSS_ATTACK_CONFIG.SPEAR_DAMAGE,
-          radius: BOSS_ATTACK_CONFIG.SPEAR_RADIUS,
-          maxRange: 340,
-          homingTurnRate: BOSS_ATTACK_CONFIG.SPEAR_TURN_RATE,
-          sourceEnemyId: e.id,
-          launchDelay: 0.06 * i,
-        });
+        this.emitProjectile(
+          callbacks,
+          'BOSS_HOMING_SPEAR',
+          _tmpVec3,
+          _tmpVec4,
+          BOSS_ATTACK_CONFIG.SPEAR_SPEED,
+          BOSS_ATTACK_CONFIG.SPEAR_DAMAGE,
+          BOSS_ATTACK_CONFIG.SPEAR_RADIUS,
+          340,
+          BOSS_ATTACK_CONFIG.SPEAR_TURN_RATE,
+          e.id,
+          0.06 * i,
+        );
       }
       return;
     }

@@ -143,6 +143,14 @@ const BOSS_P2_LEAD_STEPS: readonly number[] = [
 ];
 
 const PAD_DETUNES: readonly number[] = [-7, 7];
+const HOMING_CHIME_FREQS: readonly number[] = [660, 825, 990, 1320];
+const BARRIER_PARTIALS: readonly number[] = [1318.5, 1975.5, 2637.0];
+const JUST_GUARD_BELL_FREQS: readonly number[] = [880, 1320, 1760];
+const SPREAD_BASE_FREQS: readonly number[] = [960, 1140, 1320];
+const SHIELD_HIT_PARTIALS: readonly number[] = [920, 1480];
+const SHIELD_BREAK_SHARDS: readonly number[] = [1760, 1318, 987, 659];
+const RING_BOOST_NOTES: readonly number[] = [523.25, 659.25, 783.99, 1046.5];
+const COUNTDOWN_GO_CHORD: readonly number[] = [880, 1108.73, 1318.51];
 const BGM_LOOKAHEAD_INTERVAL_MS = 25;
 const BGM_SCHEDULE_AHEAD_SEC = 0.12;
 const BGM_MAX_STEPS_PER_TICK = 4;
@@ -178,6 +186,13 @@ export class SoundEngine {
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
 
+  // Shared persistent BGM voice filters (avoids allocating ~20 BiquadFilterNodes/sec in scheduler)
+  private bgmArpFilter: BiquadFilterNode | null = null;
+  private bgmHatFilter: BiquadFilterNode | null = null;
+  private bgmPadFilter: BiquadFilterNode | null = null;
+  private bgmLeadFilter: BiquadFilterNode | null = null;
+  private lastBgmArpCutoff = -1;
+
   // Active Starlight Lance charge oscillator (cleanly stopped on cancel/dispose)
   private activeChargeOsc: OscillatorNode | null = null;
   private activeChargeGain: GainNode | null = null;
@@ -193,6 +208,9 @@ export class SoundEngine {
   private bgmVolume = 0.55;
   private isMuted = false;
   private isDisposed = false;
+  private gestureListenersAttached = false;
+  private lastWindCutoff = -1;
+  private lastWindGain = -1;
   private lastHitSfxTime = -1;
   private lastTelegraphSfxTime = -1;
   private lastEnemyFireSfxTime = -1;
@@ -205,7 +223,15 @@ export class SoundEngine {
     if (typeof window !== 'undefined') {
       window.addEventListener('pointerdown', this.handleFirstGesture, { passive: true });
       window.addEventListener('keydown', this.handleFirstGesture, { passive: true });
+      this.gestureListenersAttached = true;
     }
+  }
+
+  private detachFirstGestureListeners(): void {
+    if (!this.gestureListenersAttached || typeof window === 'undefined') return;
+    window.removeEventListener('pointerdown', this.handleFirstGesture);
+    window.removeEventListener('keydown', this.handleFirstGesture);
+    this.gestureListenersAttached = false;
   }
 
   private readonly handleFirstGesture = (): void => {
@@ -253,6 +279,33 @@ export class SoundEngine {
         this.bgmGain = bgmGain;
         this.compressor = compressor;
 
+        // Shared persistent BGM voice filters connected directly to bgmGain
+        const bgmArpFilter = ctx.createBiquadFilter();
+        bgmArpFilter.type = 'lowpass';
+        bgmArpFilter.frequency.value = 1150;
+        bgmArpFilter.connect(bgmGain);
+
+        const bgmHatFilter = ctx.createBiquadFilter();
+        bgmHatFilter.type = 'highpass';
+        bgmHatFilter.frequency.value = 6800;
+        bgmHatFilter.connect(bgmGain);
+
+        const bgmPadFilter = ctx.createBiquadFilter();
+        bgmPadFilter.type = 'lowpass';
+        bgmPadFilter.frequency.value = 780;
+        bgmPadFilter.connect(bgmGain);
+
+        const bgmLeadFilter = ctx.createBiquadFilter();
+        bgmLeadFilter.type = 'lowpass';
+        bgmLeadFilter.frequency.value = 2400;
+        bgmLeadFilter.connect(bgmGain);
+
+        this.bgmArpFilter = bgmArpFilter;
+        this.bgmHatFilter = bgmHatFilter;
+        this.bgmPadFilter = bgmPadFilter;
+        this.bgmLeadFilter = bgmLeadFilter;
+        this.lastBgmArpCutoff = 1150;
+
         // Pre-generate 2-second white noise buffer once
         const sampleRate = ctx.sampleRate;
         const length = Math.max(1, Math.floor(sampleRate * 2));
@@ -296,9 +349,18 @@ export class SoundEngine {
     }
 
     if (this.ctx && this.ctx.state === 'suspended' && !this.isMuted) {
-      this.ctx.resume().catch(() => {
-        // Ignore browser autoplay rejection until next gesture
-      });
+      this.ctx
+        .resume()
+        .then(() => {
+          if (this.ctx && this.ctx.state === 'running') {
+            this.detachFirstGestureListeners();
+          }
+        })
+        .catch(() => {
+          // Ignore browser autoplay rejection until next gesture
+        });
+    } else if (this.ctx && this.ctx.state === 'running') {
+      this.detachFirstGestureListeners();
     }
 
     if (this.ctx && this.bgmMode !== 'NONE' && !this.isMuted) {
@@ -328,6 +390,8 @@ export class SoundEngine {
   public setMuted(muted: boolean): void {
     if (this.isMuted === muted) return;
     this.isMuted = muted;
+    this.lastWindCutoff = -1;
+    this.lastWindGain = -1;
     if (!this.ctx || !this.masterGain) return;
 
     const now = this.ctx.currentTime;
@@ -457,7 +521,7 @@ export class SoundEngine {
     const barIndex = Math.floor(step / 16) % 4;
     const dur = cfg.stepDurationSec;
 
-    // 1. 16th-note triangle arpeggio (airy, filtered fantasy sky motion)
+    // 1. 16th-note triangle arpeggio (airy, filtered fantasy sky motion via shared lowpass bus)
     const arpTable = cfg.mode === 'NORMAL' ? NORMAL_ARP_STEPS : BOSS_ARP_STEPS;
     const arpFreq = arpTable[stepInBar];
     {
@@ -465,23 +529,23 @@ export class SoundEngine {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(arpFreq, time);
 
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(cfg.filterCutoffHz, time);
+      if (this.bgmArpFilter && this.lastBgmArpCutoff !== cfg.filterCutoffHz) {
+        this.bgmArpFilter.frequency.setValueAtTime(cfg.filterCutoffHz, time);
+        this.lastBgmArpCutoff = cfg.filterCutoffHz;
+      }
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0008, time);
       g.gain.linearRampToValueAtTime(0.075, time + 0.012);
       g.gain.exponentialRampToValueAtTime(0.0008, time + dur * 0.92);
 
-      osc.connect(lp);
-      lp.connect(g);
-      g.connect(out);
+      osc.connect(g);
+      g.connect(this.bgmArpFilter ?? out);
       osc.start(time);
       osc.stop(time + dur + 0.02);
     }
 
-    // 2. 8th-note driving root bass (filtered sawtooth)
+    // 2. 8th-note driving root bass (filtered sawtooth with per-note cutoff sweep)
     if (stepInBar % 2 === 0) {
       const bassTable = cfg.mode === 'NORMAL' ? NORMAL_BASS_BARS : BOSS_BASS_BARS;
       const bassFreq = bassTable[barIndex];
@@ -515,19 +579,14 @@ export class SoundEngine {
       const noise = ctx.createBufferSource();
       noise.buffer = this.noiseBuffer;
 
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.setValueAtTime(6800, time);
-
       const g = ctx.createGain();
       const hatPeak = stepInBar % 4 === 2 ? 0.036 : 0.024;
       g.gain.setValueAtTime(0.0008, time);
       g.gain.linearRampToValueAtTime(hatPeak, time + 0.004);
       g.gain.exponentialRampToValueAtTime(0.0008, time + 0.045);
 
-      noise.connect(hp);
-      hp.connect(g);
-      g.connect(out);
+      noise.connect(g);
+      g.connect(this.bgmHatFilter ?? out);
       noise.start(time);
       noise.stop(time + 0.055);
     }
@@ -550,19 +609,16 @@ export class SoundEngine {
       kick.stop(time + 0.18);
     }
 
-    // 5. Boss detuned ethereal dark minor pad on bar downbeat
+    // 5. Boss detuned ethereal dark minor pad on bar downbeat (shared pad lowpass bus)
     if (cfg.hasPad && stepInBar === 0) {
       const root = BOSS_BASS_BARS[barIndex] * 2;
       const padDur = dur * 15.5;
+      const padTarget = this.bgmPadFilter ?? out;
       for (let d = 0; d < PAD_DETUNES.length; d++) {
         const osc = ctx.createOscillator();
         osc.type = 'sawtooth';
         osc.frequency.setValueAtTime(root, time);
         osc.detune.setValueAtTime(PAD_DETUNES[d], time);
-
-        const lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass';
-        lp.frequency.setValueAtTime(780, time);
 
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.0008, time);
@@ -570,15 +626,14 @@ export class SoundEngine {
         g.gain.setValueAtTime(0.04, time + padDur * 0.72);
         g.gain.exponentialRampToValueAtTime(0.0008, time + padDur);
 
-        osc.connect(lp);
-        lp.connect(g);
-        g.connect(out);
+        osc.connect(g);
+        g.connect(padTarget);
         osc.start(time);
         osc.stop(time + padDur + 0.03);
       }
     }
 
-    // 6. Boss Phase 2 soaring octave climax lead
+    // 6. Boss Phase 2 soaring octave climax lead (shared lead lowpass bus)
     if (cfg.hasLead) {
       const leadFreq = BOSS_P2_LEAD_STEPS[stepInBar];
       if (leadFreq > 0) {
@@ -586,18 +641,13 @@ export class SoundEngine {
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(leadFreq, time);
 
-        const lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass';
-        lp.frequency.setValueAtTime(2400, time);
-
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.0008, time);
         g.gain.linearRampToValueAtTime(0.095, time + 0.014);
         g.gain.exponentialRampToValueAtTime(0.0008, time + dur * 1.7);
 
-        osc.connect(lp);
-        lp.connect(g);
-        g.connect(out);
+        osc.connect(g);
+        g.connect(this.bgmLeadFilter ?? out);
         osc.start(time);
         osc.stop(time + dur * 1.8);
       }
@@ -647,17 +697,25 @@ export class SoundEngine {
   }
 
   /**
-   * 1. Continuous wind ambience driven by player speed (Zero-GC per frame).
+   * 1. Continuous wind ambience driven by player speed (Zero-GC & delta-deduped AudioParam writes).
    */
   public updateWind(speed: number, isBoosted: boolean, active: boolean): void {
     if (!this.ctx || !this.windFilter || !this.windGain) return;
-    const now = this.ctx.currentTime;
     const params = computeWindAudioParamsInto(
       speed,
       isBoosted,
       active && !this.isMuted,
       this.windParamsScratch,
     );
+    if (
+      Math.abs(params.cutoffHz - this.lastWindCutoff) <= 4 &&
+      Math.abs(params.gain - this.lastWindGain) <= 0.002
+    ) {
+      return;
+    }
+    this.lastWindCutoff = params.cutoffHz;
+    this.lastWindGain = params.gain;
+    const now = this.ctx.currentTime;
     this.windFilter.frequency.setTargetAtTime(params.cutoffHz, now, 0.06);
     this.windGain.gain.setTargetAtTime(params.gain, now, 0.06);
   }
@@ -730,13 +788,12 @@ export class SoundEngine {
     noise.start(now);
     noise.stop(now + 0.3);
 
-    const freqs = [660, 825, 990, 1320];
-    for (let i = 0; i < freqs.length; i++) {
+    for (let i = 0; i < HOMING_CHIME_FREQS.length; i++) {
       const start = now + i * 0.05;
       const osc = ctx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(freqs[i], start);
-      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 1.12, start + 0.09);
+      osc.frequency.setValueAtTime(HOMING_CHIME_FREQS[i], start);
+      osc.frequency.exponentialRampToValueAtTime(HOMING_CHIME_FREQS[i] * 1.12, start + 0.09);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, start);
@@ -872,12 +929,11 @@ export class SoundEngine {
     const out = this.sfxGain!;
     const now = ctx.currentTime;
 
-    const partials = [1318.5, 1975.5, 2637.0];
-    for (let i = 0; i < partials.length; i++) {
+    for (let i = 0; i < BARRIER_PARTIALS.length; i++) {
       const osc = ctx.createOscillator();
       osc.type = i === 0 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(partials[i] * 0.96, now);
-      osc.frequency.exponentialRampToValueAtTime(partials[i], now + 0.08);
+      osc.frequency.setValueAtTime(BARRIER_PARTIALS[i] * 0.96, now);
+      osc.frequency.exponentialRampToValueAtTime(BARRIER_PARTIALS[i], now + 0.08);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
@@ -900,11 +956,10 @@ export class SoundEngine {
     const out = this.sfxGain!;
     const now = ctx.currentTime;
 
-    const bellFreqs = [880, 1320, 1760];
-    for (let i = 0; i < bellFreqs.length; i++) {
+    for (let i = 0; i < JUST_GUARD_BELL_FREQS.length; i++) {
       const osc = ctx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(bellFreqs[i], now);
+      osc.frequency.setValueAtTime(JUST_GUARD_BELL_FREQS[i], now);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
@@ -1009,6 +1064,8 @@ export class SoundEngine {
    * 8b. Enemy projectile fire SFX (throttled >= 0.09s so multi-orb rings never clip or clutter).
    */
   public playEnemyFire(kind: ProjectileKind): void {
+    // ENEMY_SLASH SFX is emitted exclusively via onBladeDash -> playBladeDash()
+    if (kind === 'ENEMY_SLASH') return;
     if (!this.canPlaySfx()) return;
     const ctx = this.ctx!;
     const now = ctx.currentTime;
@@ -1084,11 +1141,6 @@ export class SoundEngine {
       return;
     }
 
-    if (kind === 'ENEMY_SLASH') {
-      this.playBladeDash();
-      return;
-    }
-
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(660 * jitter, now);
@@ -1113,13 +1165,11 @@ export class SoundEngine {
     const ctx = this.ctx!;
     const out = this.sfxGain!;
     const now = ctx.currentTime;
-    const baseFreqs = [960, 1140, 1320];
-
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < SPREAD_BASE_FREQS.length; i++) {
       const t = now + i * 0.016;
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(baseFreqs[i], t);
+      osc.frequency.setValueAtTime(SPREAD_BASE_FREQS[i], t);
       osc.frequency.exponentialRampToValueAtTime(290, t + 0.08);
 
       const g = ctx.createGain();
@@ -1274,12 +1324,11 @@ export class SoundEngine {
     const out = this.sfxGain!;
     const now = ctx.currentTime;
 
-    const partials = [920, 1480];
-    for (let i = 0; i < partials.length; i++) {
+    for (let i = 0; i < SHIELD_HIT_PARTIALS.length; i++) {
       const osc = ctx.createOscillator();
       osc.type = i === 0 ? 'triangle' : 'square';
-      osc.frequency.setValueAtTime(partials[i], now);
-      osc.frequency.exponentialRampToValueAtTime(partials[i] * 0.82, now + 0.12);
+      osc.frequency.setValueAtTime(SHIELD_HIT_PARTIALS[i], now);
+      osc.frequency.exponentialRampToValueAtTime(SHIELD_HIT_PARTIALS[i] * 0.82, now + 0.12);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
@@ -1302,13 +1351,12 @@ export class SoundEngine {
     const out = this.sfxGain!;
     const now = ctx.currentTime;
 
-    const shards = [1760, 1318, 987, 659];
-    for (let i = 0; i < shards.length; i++) {
+    for (let i = 0; i < SHIELD_BREAK_SHARDS.length; i++) {
       const t = now + i * 0.025;
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(shards[i], t);
-      osc.frequency.exponentialRampToValueAtTime(shards[i] * 0.65, t + 0.16);
+      osc.frequency.setValueAtTime(SHIELD_BREAK_SHARDS[i], t);
+      osc.frequency.exponentialRampToValueAtTime(SHIELD_BREAK_SHARDS[i] * 0.65, t + 0.16);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, t);
@@ -1518,12 +1566,11 @@ export class SoundEngine {
     const out = this.sfxGain!;
     const now = ctx.currentTime;
 
-    const notes = [523.25, 659.25, 783.99, 1046.5];
-    for (let i = 0; i < notes.length; i++) {
+    for (let i = 0; i < RING_BOOST_NOTES.length; i++) {
       const t = now + i * 0.055;
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(notes[i], t);
+      osc.frequency.setValueAtTime(RING_BOOST_NOTES[i], t);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, t);
@@ -1591,11 +1638,10 @@ export class SoundEngine {
       return;
     }
 
-    const chord = [880, 1108.73, 1318.51];
-    for (let i = 0; i < chord.length; i++) {
+    for (let i = 0; i < COUNTDOWN_GO_CHORD.length; i++) {
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(chord[i], now);
+      osc.frequency.setValueAtTime(COUNTDOWN_GO_CHORD[i], now);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
@@ -1616,10 +1662,7 @@ export class SoundEngine {
     this.stopBgmScheduler();
     this.bgmMode = 'NONE';
 
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('pointerdown', this.handleFirstGesture);
-      window.removeEventListener('keydown', this.handleFirstGesture);
-    }
+    this.detachFirstGestureListeners();
 
     this.stopLanceCharge();
     if (this.windSource) {
@@ -1638,6 +1681,10 @@ export class SoundEngine {
       this.masterGain = null;
       this.sfxGain = null;
       this.bgmGain = null;
+      this.bgmArpFilter = null;
+      this.bgmHatFilter = null;
+      this.bgmPadFilter = null;
+      this.bgmLeadFilter = null;
       this.compressor = null;
       this.windFilter = null;
       this.windGain = null;

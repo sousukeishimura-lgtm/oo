@@ -139,6 +139,8 @@ export interface PlayerInputFrame {
   lookRateX: number; // Analog right-stick horizontal look input [-1, 1]
   lookRateY: number; // Analog right-stick vertical look input [-1, 1]
   pausePressed: boolean; // P, Escape, or Gamepad Start
+  gamepadStartPressed: boolean; // Gamepad Start rising edge
+  gamepadConfirmPressed: boolean; // Gamepad A rising edge
 }
 
 export interface ProjectedEnemyMarker {

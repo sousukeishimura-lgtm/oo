@@ -45,8 +45,6 @@ export interface InputManagerOptions {
   onPointerLockChange?: (locked: boolean) => void;
   onPauseShortcut?: () => void;
   onGamepadDisconnected?: () => void;
-  onGamepadStartPressed?: () => void;
-  onGamepadConfirmPressed?: () => void;
   onInputDeviceChange?: (device: InputDeviceKind, connected: boolean) => void;
   initialGamepadDeadzone?: number;
   initialGamepadVibration?: boolean;
@@ -81,8 +79,6 @@ export class InputManager {
   private readonly onPointerLockChange?: (locked: boolean) => void;
   private readonly onPauseShortcut?: () => void;
   private readonly onGamepadDisconnected?: () => void;
-  private readonly onGamepadStartPressed?: () => void;
-  private readonly onGamepadConfirmPressed?: () => void;
   private readonly onInputDeviceChange?: (
     device: InputDeviceKind,
     connected: boolean,
@@ -108,6 +104,8 @@ export class InputManager {
     lookRateX: 0,
     lookRateY: 0,
     pausePressed: false,
+    gamepadStartPressed: false,
+    gamepadConfirmPressed: false,
   };
 
   public constructor(targetElement: HTMLElement, options?: InputManagerOptions) {
@@ -115,8 +113,6 @@ export class InputManager {
     this.onPointerLockChange = options?.onPointerLockChange;
     this.onPauseShortcut = options?.onPauseShortcut;
     this.onGamepadDisconnected = options?.onGamepadDisconnected;
-    this.onGamepadStartPressed = options?.onGamepadStartPressed;
-    this.onGamepadConfirmPressed = options?.onGamepadConfirmPressed;
     this.onInputDeviceChange = options?.onInputDeviceChange;
     this.gamepadDeadzone = clamp(
       options?.initialGamepadDeadzone ?? DEFAULT_GAMEPAD_DEADZONE,
@@ -332,36 +328,32 @@ export class InputManager {
         this.setActiveInputDevice('GAMEPAD');
       }
 
-      const isDown = (idx: number): boolean => this.currGpButtons[idx] === 1;
-      const isRising = (idx: number): boolean =>
-        this.currGpButtons[idx] === 1 && this.prevGpButtons[idx] === 0;
-
       // Ascend (A) / Descend (B)
-      gpVertical = (isDown(GP_BTN_A) ? 1 : 0) - (isDown(GP_BTN_B) ? 1 : 0);
+      gpVertical = (this.isGpDown(GP_BTN_A) ? 1 : 0) - (this.isGpDown(GP_BTN_B) ? 1 : 0);
 
       // Spells & Maneuvers
-      gpPrimaryHeld = isDown(GP_BTN_RT);
-      gpPrimaryEdge = isRising(GP_BTN_RT);
-      gpBarrierHeld = isDown(GP_BTN_LT);
-      gpBarrierEdge = isRising(GP_BTN_LT);
-      gpRollLeftEdge = isRising(GP_BTN_LB);
-      gpRollRightEdge = isRising(GP_BTN_RB);
-      gpHomingEdge = isRising(GP_BTN_X);
-      gpLanceEdge = isRising(GP_BTN_Y);
-      gpHardLockEdge = isRising(GP_BTN_R3);
-      gpStartEdge = isRising(GP_BTN_START);
-      gpConfirmEdge = isRising(GP_BTN_A);
+      gpPrimaryHeld = this.isGpDown(GP_BTN_RT);
+      gpPrimaryEdge = this.isGpRising(GP_BTN_RT);
+      gpBarrierHeld = this.isGpDown(GP_BTN_LT);
+      gpBarrierEdge = this.isGpRising(GP_BTN_LT);
+      gpRollLeftEdge = this.isGpRising(GP_BTN_LB);
+      gpRollRightEdge = this.isGpRising(GP_BTN_RB);
+      gpHomingEdge = this.isGpRising(GP_BTN_X);
+      gpLanceEdge = this.isGpRising(GP_BTN_Y);
+      gpHardLockEdge = this.isGpRising(GP_BTN_R3);
+      gpStartEdge = this.isGpRising(GP_BTN_START);
+      gpConfirmEdge = this.isGpRising(GP_BTN_A);
 
       // L3 supports both intuitive click-toggle while moving and direct hold; D-pad Up holds boost
-      if (isRising(GP_BTN_L3)) {
+      if (this.isGpRising(GP_BTN_L3)) {
         this.l3BoostToggle = !this.l3BoostToggle;
       }
       const hasGpMove =
         Math.abs(gpForward) > 0.05 || Math.abs(gpStrafe) > 0.05 || gpVertical !== 0;
-      if (!hasGpMove && !isDown(GP_BTN_L3)) {
+      if (!hasGpMove && !this.isGpDown(GP_BTN_L3)) {
         this.l3BoostToggle = false;
       }
-      gpBoost = isDown(GP_BTN_L3) || isDown(GP_BTN_DPAD_UP) || this.l3BoostToggle;
+      gpBoost = this.isGpDown(GP_BTN_L3) || this.isGpDown(GP_BTN_DPAD_UP) || this.l3BoostToggle;
 
       // Save button snapshot for next frame edge detection (Zero-GC)
       for (let i = 0; i < MAX_GAMEPAD_BUTTONS; i++) {
@@ -400,6 +392,8 @@ export class InputManager {
       this.keysJustPressed.has('KeyP') ||
       this.keysJustPressed.has('Escape') ||
       gpStartEdge;
+    this.frame.gamepadStartPressed = gpStartEdge;
+    this.frame.gamepadConfirmPressed = gpConfirmEdge;
     this.frame.mouseDeltaX = this.mouseDeltaX;
     this.frame.mouseDeltaY = this.mouseDeltaY;
     this.frame.lookRateX = gpLookRateX;
@@ -409,13 +403,6 @@ export class InputManager {
     this.mouseDeltaY = 0;
     this.keysJustPressed.clear();
     this.mouseButtonsJustPressed.clear();
-
-    // Dispatch menu/pause gamepad edge callbacks after state snapshot is clean
-    if (gpStartEdge) {
-      this.onGamepadStartPressed?.();
-    } else if (gpConfirmEdge) {
-      this.onGamepadConfirmPressed?.();
-    }
 
     return this.frame;
   }
@@ -433,6 +420,14 @@ export class InputManager {
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.targetElement.removeEventListener('mousedown', this.handleMouseDown);
     this.clearState();
+  }
+
+  private isGpDown(idx: number): boolean {
+    return this.currGpButtons[idx] === 1;
+  }
+
+  private isGpRising(idx: number): boolean {
+    return this.currGpButtons[idx] === 1 && this.prevGpButtons[idx] === 0;
   }
 
   private setActiveInputDevice(next: InputDeviceKind): void {

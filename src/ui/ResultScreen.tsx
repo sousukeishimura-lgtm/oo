@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { RankGrade, ResultSummary } from '../types/game';
 
 interface ResultScreenProps {
@@ -46,7 +47,7 @@ function getRankPalette(rank: RankGrade): {
   }
 }
 
-export function ResultScreen({
+export const ResultScreen = memo(function ResultScreen({
   summary,
   onRetry,
   onReturnTitle,
@@ -227,4 +228,4 @@ export function ResultScreen({
       </div>
     </div>
   );
-}
+});

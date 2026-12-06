@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { memo, useEffect } from 'react';
 import type {
   DifficultyLevel,
   DifficultyRecord,
@@ -24,6 +24,21 @@ interface TitleScreenProps {
   onUpdateLoadout: (partial: Partial<PlayerLoadout>) => void;
 }
 
+const DIFFICULTY_LEVELS: readonly DifficultyLevel[] = ['NORMAL', 'HARD'];
+const QUALITY_PRESETS: readonly QualityPreset[] = ['HIGH', 'LOW'];
+const PRIMARY_OPTIONS: readonly { readonly id: PrimarySpellId; readonly label: string }[] = [
+  { id: 'BOLT', label: 'Bolt' },
+  { id: 'SPREAD', label: 'Spread' },
+];
+const HEAVY_OPTIONS: readonly { readonly id: HeavySpellId; readonly label: string }[] = [
+  { id: 'LANCE', label: 'Lance' },
+  { id: 'METEOR', label: 'Meteor' },
+];
+const MOBILITY_OPTIONS: readonly { readonly id: MobilitySkillId; readonly label: string }[] = [
+  { id: 'ROLL', label: 'Roll' },
+  { id: 'BLINK', label: 'Blink' },
+];
+
 const SKY_OPTIONS: readonly { readonly id: SkyTheme; readonly label: string }[] = [
   { id: 'AZURE_DAY', label: 'DAY' },
   { id: 'CRIMSON_DUSK', label: 'DUSK' },
@@ -38,7 +53,7 @@ function formatBestTime(sec: number | null): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-export function TitleScreen({
+export const TitleScreen = memo(function TitleScreen({
   settings,
   record,
   activeInputDevice,
@@ -145,7 +160,7 @@ export function TitleScreen({
             <span className="px-2 text-[11px] font-medium tracking-wider text-slate-300 uppercase whitespace-nowrap">
               Diff
             </span>
-            {(['NORMAL', 'HARD'] as const).map((level) => {
+            {DIFFICULTY_LEVELS.map((level) => {
               const active = settings.difficulty === level;
               return (
                 <button
@@ -175,7 +190,7 @@ export function TitleScreen({
             <span className="px-2 text-[11px] font-medium tracking-wider text-slate-300 uppercase whitespace-nowrap">
               Quality
             </span>
-            {(['HIGH', 'LOW'] as const).map((preset) => {
+            {QUALITY_PRESETS.map((preset) => {
               const active = settings.quality === preset;
               return (
                 <button
@@ -240,12 +255,7 @@ export function TitleScreen({
               Primary
             </span>
             <div className="grid grid-cols-2 border border-slate-600/70 bg-slate-950/75 p-0.5">
-              {(
-                [
-                  { id: 'BOLT', label: 'Bolt' },
-                  { id: 'SPREAD', label: 'Spread' },
-                ] as readonly { id: PrimarySpellId; label: string }[]
-              ).map((opt) => {
+              {PRIMARY_OPTIONS.map((opt) => {
                 const active = settings.loadout.primary === opt.id;
                 return (
                   <button
@@ -272,12 +282,7 @@ export function TitleScreen({
               Heavy
             </span>
             <div className="grid grid-cols-2 border border-slate-600/70 bg-slate-950/75 p-0.5">
-              {(
-                [
-                  { id: 'LANCE', label: 'Lance' },
-                  { id: 'METEOR', label: 'Meteor' },
-                ] as readonly { id: HeavySpellId; label: string }[]
-              ).map((opt) => {
+              {HEAVY_OPTIONS.map((opt) => {
                 const active = settings.loadout.heavy === opt.id;
                 return (
                   <button
@@ -306,12 +311,7 @@ export function TitleScreen({
               Mobility
             </span>
             <div className="grid grid-cols-2 border border-slate-600/70 bg-slate-950/75 p-0.5">
-              {(
-                [
-                  { id: 'ROLL', label: 'Roll' },
-                  { id: 'BLINK', label: 'Blink' },
-                ] as readonly { id: MobilitySkillId; label: string }[]
-              ).map((opt) => {
+              {MOBILITY_OPTIONS.map((opt) => {
                 const active = settings.loadout.mobility === opt.id;
                 return (
                   <button
@@ -417,4 +417,4 @@ export function TitleScreen({
       </div>
     </div>
   );
-}
+});

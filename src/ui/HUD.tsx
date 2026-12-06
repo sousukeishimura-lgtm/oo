@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { FLIGHT_CONFIG, MAGIC_CONFIG } from '../config/constants';
 import type { HudSnapshot } from '../types/game';
 
@@ -7,18 +8,36 @@ interface HUDProps {
   onRequestPointerLock: () => void;
 }
 
-const SPEED_LINE_ANGLES = [
-  0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195, 210, 225, 240,
-  255, 270, 285, 300, 315, 330, 345,
-];
+const CARDINAL_DIRS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+const CHARGE_CIRC = 2 * Math.PI * 26;
+
+const SPEED_LINE_GEOMETRY = Array.from({ length: 24 }, (_, idx) => {
+  const angle = idx * 15;
+  const rad = (angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    angle,
+    cos,
+    sin,
+    baseInnerR: 340 + (idx % 3) * 32,
+    x2: 500 + cos * 710,
+    y2: 500 + sin * 710,
+    strokeWidth: idx % 2 === 0 ? 2.2 : 1.2,
+    opacity: idx % 2 === 0 ? 0.85 : 0.45,
+  };
+});
 
 function getCardinalLabel(deg: number): string {
-  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  const idx = Math.round(((deg % 360) / 45)) % 8;
-  return dirs[idx];
+  const idx = Math.round((deg % 360) / 45) % 8;
+  return CARDINAL_DIRS[idx];
 }
 
-export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
+export const HUD = memo(function HUD({
+  hud,
+  onPause,
+  onRequestPointerLock,
+}: HUDProps) {
   const speedInt = Math.round(hud.speed);
   const altInt = Math.round(hud.altitude);
   const hdgInt = Math.round(hud.headingDeg) % 360;
@@ -61,8 +80,7 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
     (hud.barrierCooldown <= 0.01 &&
       hud.mp >= MAGIC_CONFIG.BARRIER_ACTIVATE_MP_COST);
 
-  const chargeCirc = 2 * Math.PI * 26;
-  const chargeDashOffset = chargeCirc * (1 - hud.lanceChargeProgress);
+  const chargeDashOffset = CHARGE_CIRC * (1 - hud.lanceChargeProgress);
 
   const isSolarisBoss = hud.bossInfo?.archetype === 'BOSS_SOLARIS';
 
@@ -81,23 +99,17 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
             stroke={hud.ringBoostTimer > 0 ? '#fde68a' : '#f0f9ff'}
             strokeLinecap="round"
           >
-            {SPEED_LINE_ANGLES.map((angle, idx) => {
-              const rad = (angle * Math.PI) / 180;
-              const innerR = 340 + (idx % 3) * 32 - hud.speedLineIntensity * 42;
-              const outerR = 710;
-              const x1 = 500 + Math.cos(rad) * innerR;
-              const y1 = 500 + Math.sin(rad) * innerR;
-              const x2 = 500 + Math.cos(rad) * outerR;
-              const y2 = 500 + Math.sin(rad) * outerR;
+            {SPEED_LINE_GEOMETRY.map((line) => {
+              const innerR = line.baseInnerR - hud.speedLineIntensity * 42;
               return (
                 <line
-                  key={angle}
-                  x1={x1}
-                  y1={y1}
-                  x2={x2}
-                  y2={y2}
-                  strokeWidth={idx % 2 === 0 ? 2.2 : 1.2}
-                  opacity={idx % 2 === 0 ? 0.85 : 0.45}
+                  key={line.angle}
+                  x1={500 + line.cos * innerR}
+                  y1={500 + line.sin * innerR}
+                  x2={line.x2}
+                  y2={line.y2}
+                  strokeWidth={line.strokeWidth}
+                  opacity={line.opacity}
                 />
               );
             })}
@@ -334,7 +346,7 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
                 fill="none"
                 stroke={isMeteor ? '#fb923c' : '#fde047'}
                 strokeWidth="2.6"
-                strokeDasharray={chargeCirc}
+                strokeDasharray={CHARGE_CIRC}
                 strokeDashoffset={chargeDashOffset}
                 transform="rotate(-90 40 40)"
               />
@@ -839,4 +851,4 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
       </div>
     </div>
   );
-}
+});

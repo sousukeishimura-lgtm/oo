@@ -18,6 +18,7 @@ import {
   createStoneTexturePair,
   createWaterfallTexture,
   disposeObjectHierarchy,
+  mergeStaticGeometries,
 } from './ProceduralModels';
 import {
   createAtmosphericSkyMaterial,
@@ -35,12 +36,16 @@ function mergeCloudLobes(geometries: THREE.BufferGeometry[]): THREE.BufferGeomet
   return merged;
 }
 
-interface AnimatedIsland {
-  group: THREE.Group;
-  baseY: number;
+interface IslandBobMeta {
   amplitude: number;
   speed: number;
   phase: number;
+}
+
+interface IslandBobBinding {
+  mesh: THREE.InstancedMesh;
+  baseY: Float32Array;
+  islandIdx: Uint8Array;
 }
 
 interface AnimatedStoneRing {
@@ -48,16 +53,11 @@ interface AnimatedStoneRing {
   innerCircle: THREE.Mesh;
   innerMaterial: THREE.MeshBasicMaterial;
   flashTimer: number;
+  wasFlashing: boolean;
 }
 
 interface CloudInstanceState {
   x: number;
-  y: number;
-  z: number;
-  scaleX: number;
-  scaleY: number;
-  scaleZ: number;
-  rotY: number;
   driftSpeed: number;
 }
 
@@ -83,20 +83,32 @@ const STAR_COUNT_LOW = 400;
 const AETHER_COUNT_HIGH = 350;
 const AETHER_COUNT_LOW = 150;
 const AETHER_BOX_SIZE = 180;
-const AETHER_HALF_BOX = AETHER_BOX_SIZE * 0.5;
 const DEBRIS_COUNT = 60;
+const DEBRIS_SPIN_AXIS = new THREE.Vector3(0.3, 1, 0.2).normalize();
+const DEBRIS_AX = DEBRIS_SPIN_AXIS.x;
+const DEBRIS_AY = DEBRIS_SPIN_AXIS.y;
+const DEBRIS_AZ = DEBRIS_SPIN_AXIS.z;
+const DEBRIS_AXX = DEBRIS_AX * DEBRIS_AX;
+const DEBRIS_AYY = DEBRIS_AY * DEBRIS_AY;
+const DEBRIS_AZZ = DEBRIS_AZ * DEBRIS_AZ;
+const DEBRIS_AXY = DEBRIS_AX * DEBRIS_AY;
+const DEBRIS_AXZ = DEBRIS_AX * DEBRIS_AZ;
+const DEBRIS_AYZ = DEBRIS_AY * DEBRIS_AZ;
+const WATERFALL_ISLAND_IDS = new Set([1, 2, 3, 5, 10]);
 
 export class WorldBuilder {
   private readonly scene: THREE.Scene;
   private readonly worldGroup: THREE.Group;
-  private readonly animatedIslands: AnimatedIsland[] = [];
+  private readonly islandBobs: IslandBobMeta[] = [];
+  private readonly islandBobOffsets = new Float32Array(FLOATING_ISLANDS.length);
+  private readonly islandBindings: IslandBobBinding[] = [];
   private readonly stoneRings: AnimatedStoneRing[] = [];
   private readonly stoneRingDataList: StoneRingData[] = [];
   private readonly ringBaseColor = new THREE.Color(WORLD_COLORS.RING_RUNE);
   private readonly ringActiveColor = new THREE.Color(WORLD_COLORS.RING_ACTIVE);
   private readonly towerOrbitRings: THREE.Mesh[] = [];
   private readonly crystalMaterials: { mat: THREE.MeshStandardMaterial; baseIntensity: number }[] = [];
-  private readonly waterfallTextures: THREE.CanvasTexture[] = [];
+  private waterfallTexture: THREE.CanvasTexture | null = null;
 
   private towerSummitCrystal: THREE.Mesh | null = null;
   private beaconOrbMaterial: THREE.MeshStandardMaterial | null = null;
@@ -105,13 +117,11 @@ export class WorldBuilder {
   private starfieldMaterial: THREE.ShaderMaterial | null = null;
   private aetherPoints: THREE.Points | null = null;
   private aetherMaterial: THREE.ShaderMaterial | null = null;
-  private aetherPositions: Float32Array | null = null;
-  private aetherPosAttr: THREE.BufferAttribute | null = null;
   private debrisInstancedMesh: THREE.InstancedMesh | null = null;
   private readonly debrisStates: DebrisOrbitState[] = [];
 
   private cloudSeaTexture: THREE.CanvasTexture | null = null;
-  private upperCloudTexture: THREE.CanvasTexture | null = null;
+  private cloudCeilingMesh: THREE.Mesh | null = null;
   private cloudFloorMat: THREE.MeshLambertMaterial | null = null;
   private cloudCeilingMat: THREE.MeshBasicMaterial | null = null;
   private cumulusMat: THREE.MeshLambertMaterial | null = null;
@@ -152,11 +162,34 @@ export class WorldBuilder {
     const grassPair = createGrassTexturePair(maxAnisotropy);
     const magicRingTex = createMagicCircleTexture('#5eead4', '#fef08a');
 
-    this.buildCentralArcaneTower(stonePair, rockPair, magicRingTex);
-    this.buildFloatingIslands(rockPair, grassPair, maxAnisotropy);
-    this.buildStoneRings(stonePair, magicRingTex);
+    // Shared static world PBR materials (reduces material/program switches across Tower, Islands, Rings, Beacons)
+    const sharedStoneMat = new THREE.MeshStandardMaterial({
+      map: stonePair.map,
+      bumpMap: stonePair.bumpMap,
+      bumpScale: 0.35,
+      color: 0xffffff,
+      roughness: 0.78,
+      metalness: 0.1,
+    });
+    const sharedGoldTrimMat = new THREE.MeshStandardMaterial({
+      color: WORLD_COLORS.TOWER_TRIM,
+      roughness: 0.26,
+      metalness: 0.88,
+    });
+    const sharedRockMat = new THREE.MeshStandardMaterial({
+      map: rockPair.map,
+      bumpMap: rockPair.bumpMap,
+      bumpScale: 0.6,
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0.05,
+    });
+
+    this.buildCentralArcaneTower(sharedStoneMat, sharedGoldTrimMat, sharedRockMat, magicRingTex);
+    this.buildFloatingIslands(sharedRockMat, grassPair, maxAnisotropy);
+    this.buildStoneRings(sharedStoneMat, sharedGoldTrimMat, magicRingTex);
     this.buildCloudLayers(maxAnisotropy, initialQuality);
-    this.buildBoundaryBeacons(stonePair);
+    this.buildBoundaryBeacons(sharedStoneMat);
     this.buildOrbitingDebris(rockPair);
     this.buildAetherParticles(initialQuality, initialTheme);
 
@@ -169,10 +202,15 @@ export class WorldBuilder {
   }
 
   public notifyRingPassed(ringId: number): void {
-    const target = this.stoneRings.find((r) => r.data.id === ringId);
-    if (!target) return;
-    target.flashTimer = 1.6;
-    target.data.cooldown = 2.5;
+    for (let i = 0; i < this.stoneRings.length; i++) {
+      const target = this.stoneRings[i];
+      if (target.data.id === ringId) {
+        target.flashTimer = 1.6;
+        target.wasFlashing = true;
+        target.data.cooldown = 2.5;
+        return;
+      }
+    }
   }
 
   public setQuality(preset: QualityPreset): void {
@@ -279,12 +317,21 @@ export class WorldBuilder {
   public update(dt: number, focusPos?: THREE.Vector3): void {
     this.elapsedTime += dt;
 
-    // 1. Floating islands gentle vertical bobbing
-    for (let i = 0; i < this.animatedIslands.length; i++) {
-      const island = this.animatedIslands[i];
-      island.group.position.y =
-        island.baseY +
-        Math.sin(this.elapsedTime * island.speed + island.phase) * island.amplitude;
+    // 1. Floating islands gentle vertical bobbing (direct Y-offset matrix patch across InstancedMeshes)
+    for (let i = 0; i < this.islandBobs.length; i++) {
+      const b = this.islandBobs[i];
+      this.islandBobOffsets[i] =
+        Math.sin(this.elapsedTime * b.speed + b.phase) * b.amplitude;
+    }
+    for (let bIdx = 0; bIdx < this.islandBindings.length; bIdx++) {
+      const binding = this.islandBindings[bIdx];
+      const arr = binding.mesh.instanceMatrix.array as Float32Array;
+      const baseYs = binding.baseY;
+      const islandIdxs = binding.islandIdx;
+      for (let j = 0; j < baseYs.length; j++) {
+        arr[j * 16 + 13] = baseYs[j] + this.islandBobOffsets[islandIdxs[j]];
+      }
+      binding.mesh.instanceMatrix.needsUpdate = true;
     }
 
     // 2. Central tower rotating arcane rings & hovering summit crystal
@@ -302,10 +349,10 @@ export class WorldBuilder {
         Math.sin(this.elapsedTime * 1.4) * 2.4;
     }
 
-    // 3. Stone arcane ring rotation & pass flash decay
+    // 3. Stone arcane ring portal rotation & pass flash decay
     for (let i = 0; i < this.stoneRings.length; i++) {
       const ring = this.stoneRings[i];
-      ring.innerCircle.rotation.z += 0.45 * dt;
+      ring.innerCircle.rotateZ(0.45 * dt);
       if (ring.data.cooldown > 0) {
         ring.data.cooldown = Math.max(0, ring.data.cooldown - dt);
       }
@@ -314,59 +361,78 @@ export class WorldBuilder {
         const pulse = ring.flashTimer / 1.6;
         ring.innerMaterial.color.copy(this.ringBaseColor).lerp(this.ringActiveColor, pulse);
         ring.innerMaterial.opacity = Math.min(1, this.currentRingSealOpacity + pulse * 0.4);
-      } else {
+        ring.wasFlashing = true;
+      } else if (ring.wasFlashing) {
         ring.innerMaterial.color.copy(this.ringBaseColor);
         ring.innerMaterial.opacity = this.currentRingSealOpacity;
+        ring.wasFlashing = false;
       }
     }
 
-    // 4. Cascading waterfall UV scroll
-    for (let i = 0; i < this.waterfallTextures.length; i++) {
-      this.waterfallTextures[i].offset.y = (this.elapsedTime * 1.35 + i * 0.23) % 1;
+    // 4. Shared cascading waterfall UV scroll (single shared CanvasTexture)
+    if (this.waterfallTexture) {
+      this.waterfallTexture.offset.y = (this.elapsedTime * 1.35) % 1;
     }
 
-    // 5. Cloud sea slow UV drift
+    // 5. Cloud sea slow UV drift & upper cloud ceiling subtle counter-rotation
     if (this.cloudSeaTexture) {
       this.cloudSeaTexture.offset.x = (this.elapsedTime * 0.004) % 1;
       this.cloudSeaTexture.offset.y = (this.elapsedTime * 0.0025) % 1;
     }
-    if (this.upperCloudTexture) {
-      this.upperCloudTexture.offset.x = (-this.elapsedTime * 0.003) % 1;
+    if (this.cloudCeilingMesh) {
+      this.cloudCeilingMesh.rotation.y += 0.004 * dt;
     }
 
-    // 6. Mid-air cloud cluster gentle drift (Zero-GC matrix update)
+    // 6. Mid-air cloud cluster gentle drift (direct X-column matrix patch, zero quaternion/compose)
     if (this.cloudInstancedMesh) {
       const activeCount = this.cloudInstancedMesh.count;
       const limit = 560;
+      const arr = this.cloudInstancedMesh.instanceMatrix.array as Float32Array;
       for (let i = 0; i < activeCount; i++) {
         const c = this.cloudStates[i];
         c.x += c.driftSpeed * dt;
         if (c.x > limit) c.x = -limit;
-        _tmpVec1.set(c.x, c.y, c.z);
-        _tmpQuat1.setFromAxisAngle(_tmpVec2.set(0, 1, 0), c.rotY);
-        _tmpVec2.set(c.scaleX, c.scaleY, c.scaleZ);
-        _tmpMat1.compose(_tmpVec1, _tmpQuat1, _tmpVec2);
-        this.cloudInstancedMesh.setMatrixAt(i, _tmpMat1);
+        arr[i * 16 + 12] = c.x;
       }
       this.cloudInstancedMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 7. Orbiting floating rock debris & ancient rune shards (1 InstancedMesh draw call)
+    // 7. Orbiting floating rock debris & ancient rune shards (direct Rodrigues matrix write, zero compose/setFromAxisAngle)
     if (this.debrisInstancedMesh) {
+      const arr = this.debrisInstancedMesh.instanceMatrix.array as Float32Array;
+      const tNow = this.elapsedTime;
       for (let i = 0; i < this.debrisStates.length; i++) {
         const d = this.debrisStates[i];
         d.angle += d.angularSpeed * dt;
         const px = d.centerX + Math.cos(d.angle) * d.orbitRadius;
         const pz = d.centerZ + Math.sin(d.angle) * d.orbitRadius;
-        const py = d.centerY + Math.sin(this.elapsedTime * 0.9 + d.bobPhase) * d.bobAmp;
-        _tmpVec1.set(px, py, pz);
-        _tmpQuat1.setFromAxisAngle(
-          _tmpVec2.set(0.3, 1, 0.2).normalize(),
-          this.elapsedTime * d.spinY + d.bobPhase,
-        );
-        _tmpVec2.set(d.scaleX, d.scaleY, d.scaleZ);
-        _tmpMat1.compose(_tmpVec1, _tmpQuat1, _tmpVec2);
-        this.debrisInstancedMesh.setMatrixAt(i, _tmpMat1);
+        const py = d.centerY + Math.sin(tNow * 0.9 + d.bobPhase) * d.bobAmp;
+
+        const theta = tNow * d.spinY + d.bobPhase;
+        const c = Math.cos(theta);
+        const s = Math.sin(theta);
+        const omc = 1 - c;
+        const sx = d.scaleX;
+        const sy = d.scaleY;
+        const sz = d.scaleZ;
+        const o = i * 16;
+
+        arr[o] = (omc * DEBRIS_AXX + c) * sx;
+        arr[o + 1] = (omc * DEBRIS_AXY + s * DEBRIS_AZ) * sx;
+        arr[o + 2] = (omc * DEBRIS_AXZ - s * DEBRIS_AY) * sx;
+        arr[o + 3] = 0;
+        arr[o + 4] = (omc * DEBRIS_AXY - s * DEBRIS_AZ) * sy;
+        arr[o + 5] = (omc * DEBRIS_AYY + c) * sy;
+        arr[o + 6] = (omc * DEBRIS_AYZ + s * DEBRIS_AX) * sy;
+        arr[o + 7] = 0;
+        arr[o + 8] = (omc * DEBRIS_AXZ + s * DEBRIS_AY) * sz;
+        arr[o + 9] = (omc * DEBRIS_AYZ - s * DEBRIS_AX) * sz;
+        arr[o + 10] = (omc * DEBRIS_AZZ + c) * sz;
+        arr[o + 11] = 0;
+        arr[o + 12] = px;
+        arr[o + 13] = py;
+        arr[o + 14] = pz;
+        arr[o + 15] = 1;
       }
       this.debrisInstancedMesh.instanceMatrix.needsUpdate = true;
     }
@@ -376,40 +442,15 @@ export class WorldBuilder {
       this.starfieldMaterial.uniforms.uTime.value = this.elapsedTime;
     }
 
-    // 9. Wrap-around 3D Floating Aether Parallax Particles (180m cube around player/camera)
-    if (this.aetherMaterial && this.aetherPositions && this.aetherPosAttr && this.aetherPoints) {
+    // 9. GPU Wrap-around 3D Floating Aether Parallax Particles (zero JS loop / zero GPU buffer upload)
+    if (this.aetherMaterial) {
       this.aetherMaterial.uniforms.uTime.value = this.elapsedTime;
-      const fx = focusPos ? focusPos.x : 0;
-      const fy = focusPos ? focusPos.y : ARENA_CONFIG.SPAWN_Y;
-      const fz = focusPos ? focusPos.z : ARENA_CONFIG.SPAWN_Z;
-      const count = this.aetherPoints.geometry.drawRange.count;
-      const pos = this.aetherPositions;
-      const driftY = 1.6 * dt;
-
-      for (let i = 0; i < count; i++) {
-        const idx = i * 3;
-        let x = pos[idx];
-        let y = pos[idx + 1] + driftY;
-        let z = pos[idx + 2];
-
-        // Modulo wrap into [focus - 90, focus + 90] cube
-        let dx = x - fx;
-        let dy = y - fy;
-        let dz = z - fz;
-        if (dx > AETHER_HALF_BOX) x -= Math.ceil((dx - AETHER_HALF_BOX) / AETHER_BOX_SIZE) * AETHER_BOX_SIZE;
-        else if (dx < -AETHER_HALF_BOX) x += Math.ceil((-dx - AETHER_HALF_BOX) / AETHER_BOX_SIZE) * AETHER_BOX_SIZE;
-
-        if (dy > AETHER_HALF_BOX) y -= Math.ceil((dy - AETHER_HALF_BOX) / AETHER_BOX_SIZE) * AETHER_BOX_SIZE;
-        else if (dy < -AETHER_HALF_BOX) y += Math.ceil((-dy - AETHER_HALF_BOX) / AETHER_BOX_SIZE) * AETHER_BOX_SIZE;
-
-        if (dz > AETHER_HALF_BOX) z -= Math.ceil((dz - AETHER_HALF_BOX) / AETHER_BOX_SIZE) * AETHER_BOX_SIZE;
-        else if (dz < -AETHER_HALF_BOX) z += Math.ceil((-dz - AETHER_HALF_BOX) / AETHER_BOX_SIZE) * AETHER_BOX_SIZE;
-
-        pos[idx] = x;
-        pos[idx + 1] = y;
-        pos[idx + 2] = z;
+      const focusUniform = this.aetherMaterial.uniforms.uFocusPos.value as THREE.Vector3;
+      if (focusPos) {
+        focusUniform.copy(focusPos);
+      } else {
+        focusUniform.set(0, ARENA_CONFIG.SPAWN_Y, ARENA_CONFIG.SPAWN_Z);
       }
-      this.aetherPosAttr.needsUpdate = true;
     }
   }
 
@@ -533,34 +574,14 @@ export class WorldBuilder {
   }
 
   private buildCentralArcaneTower(
-    stonePair: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture },
-    rockPair: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture },
+    stoneMat: THREE.MeshStandardMaterial,
+    goldTrimMat: THREE.MeshStandardMaterial,
+    rockMat: THREE.MeshStandardMaterial,
     magicTex: THREE.CanvasTexture,
   ): void {
     const towerGroup = new THREE.Group();
     this.worldGroup.add(towerGroup);
 
-    const stoneMat = new THREE.MeshStandardMaterial({
-      map: stonePair.map,
-      bumpMap: stonePair.bumpMap,
-      bumpScale: 0.35,
-      color: 0xffffff,
-      roughness: 0.78,
-      metalness: 0.08,
-    });
-    const goldTrimMat = new THREE.MeshStandardMaterial({
-      color: WORLD_COLORS.TOWER_TRIM,
-      roughness: 0.26,
-      metalness: 0.88,
-    });
-    const rockMat = new THREE.MeshStandardMaterial({
-      map: rockPair.map,
-      bumpMap: rockPair.bumpMap,
-      bumpScale: 0.6,
-      color: 0xffffff,
-      roughness: 0.92,
-      metalness: 0.04,
-    });
     const crystalMat = new THREE.MeshStandardMaterial({
       color: WORLD_COLORS.TOWER_CRYSTAL,
       emissive: new THREE.Color(0x0ea5e9),
@@ -580,51 +601,40 @@ export class WorldBuilder {
     rootMesh.position.set(0, baseY - 26, 0);
     towerGroup.add(rootMesh);
 
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(24, 27, 14, 8), stoneMat);
-    plinth.position.set(0, baseY + 7, 0);
-    plinth.receiveShadow = true;
-    plinth.castShadow = true;
-    towerGroup.add(plinth);
-
-    const lowerShaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(13.5, 17.5, h * 0.56, 8),
-      stoneMat,
-    );
-    lowerShaft.position.set(0, baseY + 14 + h * 0.28, 0);
-    lowerShaft.castShadow = true;
-    lowerShaft.receiveShadow = true;
-    towerGroup.add(lowerShaft);
-
-    const midBand = new THREE.Mesh(new THREE.CylinderGeometry(16.8, 15.2, 6, 8), goldTrimMat);
-    midBand.position.set(0, baseY + 14 + h * 0.56, 0);
-    towerGroup.add(midBand);
-
-    const upperShaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(9.5, 13, h * 0.34, 8),
-      stoneMat,
-    );
-    upperShaft.position.set(0, baseY + 17 + h * 0.73, 0);
-    upperShaft.castShadow = true;
-    towerGroup.add(upperShaft);
-
-    const buttressGeo = new THREE.BoxGeometry(3.2, 42, 4.5);
+    // Merge all static stone masonry parts (plinth + lower/upper shafts + 4 buttresses -> 1 draw call & 1 shadow caster)
+    const stoneParts: {
+      geo: THREE.BufferGeometry;
+      pos?: readonly [number, number, number];
+      rot?: readonly [number, number, number];
+    }[] = [
+      { geo: new THREE.CylinderGeometry(24, 27, 14, 8), pos: [0, baseY + 7, 0] },
+      { geo: new THREE.CylinderGeometry(13.5, 17.5, h * 0.56, 8), pos: [0, baseY + 14 + h * 0.28, 0] },
+      { geo: new THREE.CylinderGeometry(9.5, 13, h * 0.34, 8), pos: [0, baseY + 17 + h * 0.73, 0] },
+    ];
     for (let i = 0; i < 4; i++) {
       const angle = (i * Math.PI) / 2 + Math.PI / 4;
-      const buttress = new THREE.Mesh(buttressGeo, stoneMat);
-      buttress.position.set(
-        Math.cos(angle) * 14.2,
-        baseY + h * 0.74,
-        Math.sin(angle) * 14.2,
-      );
-      buttress.rotation.y = -angle;
-      towerGroup.add(buttress);
+      stoneParts.push({
+        geo: new THREE.BoxGeometry(3.2, 42, 4.5),
+        pos: [Math.cos(angle) * 14.2, baseY + h * 0.74, Math.sin(angle) * 14.2],
+        rot: [0, -angle, 0],
+      });
     }
+    const towerStoneMesh = new THREE.Mesh(mergeStaticGeometries(stoneParts), stoneMat);
+    towerStoneMesh.castShadow = true;
+    towerStoneMesh.receiveShadow = true;
+    towerGroup.add(towerStoneMesh);
 
+    // Merge static gold trims (midBand + crown -> 1 draw call)
     const crownGeo = new THREE.TorusGeometry(13.5, 1.35, 10, 24);
     crownGeo.rotateX(Math.PI / 2);
-    const crown = new THREE.Mesh(crownGeo, goldTrimMat);
-    crown.position.set(0, baseY + h + 2, 0);
-    towerGroup.add(crown);
+    const towerGoldMesh = new THREE.Mesh(
+      mergeStaticGeometries([
+        { geo: new THREE.CylinderGeometry(16.8, 15.2, 6, 8), pos: [0, baseY + 14 + h * 0.56, 0] },
+        { geo: crownGeo, pos: [0, baseY + h + 2, 0] },
+      ]),
+      goldTrimMat,
+    );
+    towerGroup.add(towerGoldMesh);
 
     const crystalGeo = new THREE.OctahedronGeometry(8.5, 0);
     crystalGeo.scale(0.8, 1.85, 0.8);
@@ -661,18 +671,10 @@ export class WorldBuilder {
   }
 
   private buildFloatingIslands(
-    rockPair: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture },
+    rockMat: THREE.MeshStandardMaterial,
     grassPair: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture },
     maxAnisotropy: number,
   ): void {
-    const rockMat = new THREE.MeshStandardMaterial({
-      map: rockPair.map,
-      bumpMap: rockPair.bumpMap,
-      bumpScale: 0.6,
-      color: 0xffffff,
-      roughness: 0.9,
-      metalness: 0.05,
-    });
     const grassMat = new THREE.MeshStandardMaterial({
       map: grassPair.map,
       bumpMap: grassPair.bumpMap,
@@ -699,34 +701,82 @@ export class WorldBuilder {
     const treeTrunkGeo = new THREE.CylinderGeometry(0.32, 0.48, 2.2, 6);
     const crystalGeo = new THREE.OctahedronGeometry(1, 0);
 
-    // 5 prominent floating islands receive animated cascading waterfalls
-    const waterfallIslandIds = new Set([1, 2, 3, 5, 10]);
+    interface InstanceBuildEntry {
+      matrix: THREE.Matrix4;
+      islandIdx: number;
+    }
+
+    const rockEntries: InstanceBuildEntry[] = [];
+    const grassEntries: InstanceBuildEntry[] = [];
+    const trunkEntries: InstanceBuildEntry[] = [];
+    const crownEntries: InstanceBuildEntry[] = [];
+    const waterfallEntries: InstanceBuildEntry[] = [];
+    const crystalsByColor = new Map<number, InstanceBuildEntry[]>();
+
+    const islandMat = new THREE.Matrix4();
+    const localMat = new THREE.Matrix4();
+    const tmpPos = new THREE.Vector3();
+    const tmpQuat = new THREE.Quaternion();
+    const tmpEuler = new THREE.Euler();
+    const tmpScale = new THREE.Vector3();
+
+    const pushLocal = (
+      list: InstanceBuildEntry[],
+      islandIdx: number,
+      px: number,
+      py: number,
+      pz: number,
+      rx: number,
+      ry: number,
+      rz: number,
+      sx: number,
+      sy: number,
+      sz: number,
+    ): void => {
+      tmpPos.set(px, py, pz);
+      tmpEuler.set(rx, ry, rz);
+      tmpQuat.setFromEuler(tmpEuler);
+      tmpScale.set(sx, sy, sz);
+      localMat.compose(tmpPos, tmpQuat, tmpScale);
+      const worldMat = new THREE.Matrix4().multiplyMatrices(islandMat, localMat);
+      list.push({ matrix: worldMat, islandIdx });
+    };
 
     for (let i = 0; i < FLOATING_ISLANDS.length; i++) {
       const spec = FLOATING_ISLANDS[i];
-      const group = new THREE.Group();
-      group.position.set(spec.x, spec.y, spec.z);
-      group.rotation.y = spec.id * 0.9;
+      this.islandBobs.push({
+        amplitude: spec.bobAmplitude,
+        speed: spec.bobSpeed,
+        phase: spec.bobPhase,
+      });
 
-      const rockMesh = new THREE.Mesh(rockConeGeo, rockMat);
-      rockMesh.scale.set(spec.radius, spec.height, spec.radius * 0.94);
-      rockMesh.position.y = -spec.height * 0.5;
-      rockMesh.castShadow = true;
-      rockMesh.receiveShadow = true;
-      group.add(rockMesh);
+      tmpPos.set(spec.x, spec.y, spec.z);
+      tmpEuler.set(0, spec.id * 0.9, 0);
+      tmpQuat.setFromEuler(tmpEuler);
+      tmpScale.set(1, 1, 1);
+      islandMat.compose(tmpPos, tmpQuat, tmpScale);
 
-      const subRock = new THREE.Mesh(rockConeGeo, rockMat);
-      subRock.scale.set(spec.radius * 0.48, spec.height * 0.72, spec.radius * 0.45);
-      subRock.position.set(spec.radius * 0.34, -spec.height * 0.45, spec.radius * 0.18);
-      group.add(subRock);
+      // Main & secondary underside rock cones
+      pushLocal(rockEntries, i, 0, -spec.height * 0.5, 0, 0, 0, 0, spec.radius, spec.height, spec.radius * 0.94);
+      pushLocal(
+        rockEntries,
+        i,
+        spec.radius * 0.34,
+        -spec.height * 0.45,
+        spec.radius * 0.18,
+        0,
+        0,
+        0,
+        spec.radius * 0.48,
+        spec.height * 0.72,
+        spec.radius * 0.45,
+      );
 
+      // Highland meadow grass cap
       const capHeight = Math.max(3.2, spec.radius * 0.18);
-      const cap = new THREE.Mesh(grassCapGeo, grassMat);
-      cap.scale.set(spec.radius, capHeight / 0.14, spec.radius * 0.95);
-      cap.position.y = capHeight * 0.46;
-      cap.receiveShadow = true;
-      group.add(cap);
+      pushLocal(grassEntries, i, 0, capHeight * 0.46, 0, 0, 0, 0, spec.radius, capHeight / 0.14, spec.radius * 0.95);
 
+      // Trees (instanced trunks + crowns)
       const treeCount = spec.radius >= 28 ? 4 : 2;
       for (let t = 0; t < treeCount; t++) {
         const angle = (t / treeCount) * Math.PI * 2 + spec.id * 0.7;
@@ -736,127 +786,177 @@ export class WorldBuilder {
         const topY = capHeight * 0.92;
         const treeScale = 0.85 + ((spec.id + t) % 3) * 0.22;
 
-        const trunk = new THREE.Mesh(treeTrunkGeo, treeTrunkMat);
-        trunk.scale.setScalar(treeScale);
-        trunk.position.set(tx, topY + 1.1 * treeScale, tz);
-        group.add(trunk);
-
-        const crown = new THREE.Mesh(treeCrownGeo, treeFoliageMat);
-        crown.scale.setScalar(treeScale);
-        crown.position.set(tx, topY + 4.1 * treeScale, tz);
-        crown.castShadow = true;
-        group.add(crown);
+        pushLocal(trunkEntries, i, tx, topY + 1.1 * treeScale, tz, 0, 0, 0, treeScale, treeScale, treeScale);
+        pushLocal(crownEntries, i, tx, topY + 4.1 * treeScale, tz, 0, 0, 0, treeScale, treeScale, treeScale);
       }
 
+      // Luminous crystals grouped by shared color material
       if (spec.hasCrystal) {
-        const crystalMat = new THREE.MeshStandardMaterial({
-          color: spec.crystalColor,
-          emissive: new THREE.Color(spec.crystalColor),
-          emissiveIntensity: 1.35,
-          roughness: 0.16,
-          metalness: 0.22,
-          toneMapped: false,
-        });
-        this.crystalMaterials.push({ mat: crystalMat, baseIntensity: 1.35 });
-
-        const mainCrystal = new THREE.Mesh(crystalGeo, crystalMat);
+        let bucket = crystalsByColor.get(spec.crystalColor);
+        if (!bucket) {
+          bucket = [];
+          crystalsByColor.set(spec.crystalColor, bucket);
+        }
         const crystalH = spec.radius * 0.42;
-        mainCrystal.scale.set(spec.radius * 0.13, crystalH, spec.radius * 0.13);
-        mainCrystal.position.set(0, capHeight * 0.9 + crystalH * 0.65, 0);
-        mainCrystal.rotation.z = 0.08;
-        group.add(mainCrystal);
-
-        const sideCrystal = new THREE.Mesh(crystalGeo, crystalMat);
-        sideCrystal.scale.set(spec.radius * 0.08, crystalH * 0.62, spec.radius * 0.08);
-        sideCrystal.position.set(spec.radius * 0.16, capHeight * 0.9 + crystalH * 0.35, 1.8);
-        sideCrystal.rotation.set(0.18, 0.4, -0.26);
-        group.add(sideCrystal);
+        pushLocal(
+          bucket,
+          i,
+          0,
+          capHeight * 0.9 + crystalH * 0.65,
+          0,
+          0,
+          0,
+          0.08,
+          spec.radius * 0.13,
+          crystalH,
+          spec.radius * 0.13,
+        );
+        pushLocal(
+          bucket,
+          i,
+          spec.radius * 0.16,
+          capHeight * 0.9 + crystalH * 0.35,
+          1.8,
+          0.18,
+          0.4,
+          -0.26,
+          spec.radius * 0.08,
+          crystalH * 0.62,
+          spec.radius * 0.08,
+        );
       }
 
-      // Cascading translucent waterfall ribbon falling from island rim toward the cloud sea
-      if (waterfallIslandIds.has(spec.id)) {
-        const fallTex = createWaterfallTexture(maxAnisotropy);
-        this.waterfallTextures.push(fallTex);
+      // Cascading crossed-ribbon waterfalls (all 5 islands batched in 1 InstancedMesh + 1 texture)
+      if (WATERFALL_ISLAND_IDS.has(spec.id)) {
         const fallHeight = Math.min(130, Math.max(68, spec.y - 24));
         const fallWidth = spec.radius * 0.28;
-        const fallGeo = new THREE.PlaneGeometry(fallWidth, fallHeight, 1, 4);
-        const fallMat = new THREE.MeshBasicMaterial({
-          map: fallTex,
-          color: 0xe0f2fe,
-          transparent: true,
-          opacity: 0.64,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        });
-        const fallMesh = new THREE.Mesh(fallGeo, fallMat);
-        fallMesh.position.set(0, capHeight * 0.3 - fallHeight * 0.5, spec.radius * 0.96);
-        fallMesh.rotation.y = Math.PI * 0.25;
-        group.add(fallMesh);
-
-        const fallMeshCross = new THREE.Mesh(fallGeo, fallMat);
-        fallMeshCross.position.copy(fallMesh.position);
-        fallMeshCross.rotation.y = -Math.PI * 0.25;
-        group.add(fallMeshCross);
+        pushLocal(
+          waterfallEntries,
+          i,
+          0,
+          capHeight * 0.3 - fallHeight * 0.5,
+          spec.radius * 0.96,
+          0,
+          0,
+          0,
+          fallWidth,
+          fallHeight,
+          fallWidth,
+        );
       }
+    }
 
-      this.worldGroup.add(group);
-      this.animatedIslands.push({
-        group,
-        baseY: spec.y,
-        amplitude: spec.bobAmplitude,
-        speed: spec.bobSpeed,
-        phase: spec.bobPhase,
+    const createBoundInstanced = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      entries: InstanceBuildEntry[],
+      castShadow: boolean,
+      receiveShadow: boolean,
+    ): THREE.InstancedMesh => {
+      const mesh = new THREE.InstancedMesh(geo, mat, entries.length);
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = receiveShadow;
+      mesh.frustumCulled = false;
+
+      const baseY = new Float32Array(entries.length);
+      const islandIdx = new Uint8Array(entries.length);
+      for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx];
+        mesh.setMatrixAt(idx, entry.matrix);
+        baseY[idx] = entry.matrix.elements[13];
+        islandIdx[idx] = entry.islandIdx;
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      this.worldGroup.add(mesh);
+      this.islandBindings.push({ mesh, baseY, islandIdx });
+      return mesh;
+    };
+
+    createBoundInstanced(rockConeGeo, rockMat, rockEntries, true, true);
+    createBoundInstanced(grassCapGeo, grassMat, grassEntries, false, true);
+    createBoundInstanced(treeTrunkGeo, treeTrunkMat, trunkEntries, false, false);
+    createBoundInstanced(treeCrownGeo, treeFoliageMat, crownEntries, true, false);
+
+    // One InstancedMesh per unique crystal color (4 draw calls instead of 22 meshes / 11 materials)
+    for (const [colorHex, entries] of crystalsByColor.entries()) {
+      const crystalMat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: new THREE.Color(colorHex),
+        emissiveIntensity: 1.35,
+        roughness: 0.16,
+        metalness: 0.22,
+        toneMapped: false,
       });
+      this.crystalMaterials.push({ mat: crystalMat, baseIntensity: 1.35 });
+      createBoundInstanced(crystalGeo, crystalMat, entries, false, false);
+    }
+
+    // Single InstancedMesh + single shared CanvasTexture for all 5 crossed waterfalls
+    if (waterfallEntries.length > 0) {
+      const fallTex = createWaterfallTexture(maxAnisotropy);
+      this.waterfallTexture = fallTex;
+      const crossedRibbonGeo = mergeStaticGeometries([
+        { geo: new THREE.PlaneGeometry(1, 1, 1, 4), rot: [0, Math.PI * 0.25, 0] },
+        { geo: new THREE.PlaneGeometry(1, 1, 1, 4), rot: [0, -Math.PI * 0.25, 0] },
+      ]);
+      const fallMat = new THREE.MeshBasicMaterial({
+        map: fallTex,
+        color: 0xe0f2fe,
+        transparent: true,
+        opacity: 0.64,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      createBoundInstanced(crossedRibbonGeo, fallMat, waterfallEntries, false, false);
     }
   }
 
   private buildStoneRings(
-    stonePair: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture },
+    stoneMat: THREE.MeshStandardMaterial,
+    goldTrimMat: THREE.MeshStandardMaterial,
     magicTex: THREE.CanvasTexture,
   ): void {
-    const stoneMat = new THREE.MeshStandardMaterial({
-      map: stonePair.map,
-      bumpMap: stonePair.bumpMap,
-      bumpScale: 0.35,
-      color: 0xffffff,
-      roughness: 0.74,
-      metalness: 0.12,
-    });
-    const goldTrimMat = new THREE.MeshStandardMaterial({
-      color: WORLD_COLORS.TOWER_TRIM,
-      roughness: 0.26,
-      metalness: 0.86,
-    });
-
     const ringRadius = ARENA_CONFIG.RING_RADIUS;
-    const torusGeo = new THREE.TorusGeometry(ringRadius, 1.9, 10, 32);
+
+    // Merge main torus + 8 perimeter keystones into 1 reusable geometry for all 6 stone rings (54 meshes -> 1 InstancedMesh)
+    const frameParts: {
+      geo: THREE.BufferGeometry;
+      pos?: readonly [number, number, number];
+      rot?: readonly [number, number, number];
+    }[] = [{ geo: new THREE.TorusGeometry(ringRadius, 1.9, 10, 32) }];
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      frameParts.push({
+        geo: new THREE.BoxGeometry(3.2, 4.4, 4.4),
+        pos: [Math.cos(a) * ringRadius, Math.sin(a) * ringRadius, 0],
+        rot: [0, 0, a],
+      });
+    }
+    const mergedRingFrameGeo = mergeStaticGeometries(frameParts);
     const innerTrimGeo = new THREE.TorusGeometry(ringRadius - 1.5, 0.35, 8, 32);
-    const keystoneGeo = new THREE.BoxGeometry(3.2, 4.4, 4.4);
     const portalPlaneGeo = new THREE.PlaneGeometry(ringRadius * 1.95, ringRadius * 1.95);
 
-    for (let i = 0; i < STONE_RING_SPECS.length; i++) {
+    const ringCount = STONE_RING_SPECS.length;
+    const frameInst = new THREE.InstancedMesh(mergedRingFrameGeo, stoneMat, ringCount);
+    frameInst.castShadow = true;
+    frameInst.receiveShadow = true;
+    frameInst.frustumCulled = false;
+
+    const trimInst = new THREE.InstancedMesh(innerTrimGeo, goldTrimMat, ringCount);
+    trimInst.frustumCulled = false;
+
+    const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+    const unitScale = new THREE.Vector3(1, 1, 1);
+
+    for (let i = 0; i < ringCount; i++) {
       const spec = STONE_RING_SPECS[i];
-      const ringGroup = new THREE.Group();
-      ringGroup.position.set(spec.x, spec.y, spec.z);
-      ringGroup.rotation.order = 'YXZ';
-      ringGroup.rotation.y = spec.yaw;
-      ringGroup.rotation.x = spec.pitch;
+      euler.set(spec.pitch, spec.yaw, 0, 'YXZ');
+      _tmpQuat1.setFromEuler(euler);
+      _tmpVec1.set(spec.x, spec.y, spec.z);
+      _tmpMat1.compose(_tmpVec1, _tmpQuat1, unitScale);
 
-      const mainTorus = new THREE.Mesh(torusGeo, stoneMat);
-      mainTorus.castShadow = true;
-      mainTorus.receiveShadow = true;
-      ringGroup.add(mainTorus);
-
-      const goldInner = new THREE.Mesh(innerTrimGeo, goldTrimMat);
-      ringGroup.add(goldInner);
-
-      for (let k = 0; k < 8; k++) {
-        const a = (k / 8) * Math.PI * 2;
-        const block = new THREE.Mesh(keystoneGeo, stoneMat);
-        block.position.set(Math.cos(a) * ringRadius, Math.sin(a) * ringRadius, 0);
-        block.rotation.z = a;
-        ringGroup.add(block);
-      }
+      frameInst.setMatrixAt(i, _tmpMat1);
+      trimInst.setMatrixAt(i, _tmpMat1);
 
       const innerMaterial = new THREE.MeshBasicMaterial({
         map: magicTex,
@@ -868,12 +968,11 @@ export class WorldBuilder {
         toneMapped: false,
       });
       const innerCircle = new THREE.Mesh(portalPlaneGeo, innerMaterial);
-      ringGroup.add(innerCircle);
+      innerCircle.position.set(spec.x, spec.y, spec.z);
+      innerCircle.quaternion.copy(_tmpQuat1);
+      this.worldGroup.add(innerCircle);
 
-      this.worldGroup.add(ringGroup);
-
-      ringGroup.updateMatrixWorld(true);
-      _tmpVec1.set(0, 0, 1).applyQuaternion(ringGroup.quaternion).normalize();
+      _tmpVec1.set(0, 0, 1).applyQuaternion(_tmpQuat1).normalize();
 
       const ringData: StoneRingData = {
         id: spec.id,
@@ -892,8 +991,14 @@ export class WorldBuilder {
         innerCircle,
         innerMaterial,
         flashTimer: 0,
+        wasFlashing: false,
       });
     }
+
+    frameInst.instanceMatrix.needsUpdate = true;
+    trimInst.instanceMatrix.needsUpdate = true;
+    this.worldGroup.add(frameInst);
+    this.worldGroup.add(trimInst);
   }
 
   private buildCloudLayers(maxAnisotropy: number, quality: QualityPreset): void {
@@ -912,12 +1017,11 @@ export class WorldBuilder {
     floorMesh.position.set(0, ARENA_CONFIG.CLOUD_FLOOR_Y, 0);
     this.worldGroup.add(floorMesh);
 
-    const upperTex = createCloudSeaTexture(maxAnisotropy);
-    this.upperCloudTexture = upperTex;
+    // Share the cloud sea CanvasTexture with the upper sky deck (saves 1 full 512x512 GPU texture)
     const ceilingGeo = new THREE.CircleGeometry(1400, 36);
     ceilingGeo.rotateX(Math.PI / 2);
     const ceilingMat = new THREE.MeshBasicMaterial({
-      map: upperTex,
+      map: cloudSeaTex,
       color: 0xf4faff,
       transparent: true,
       opacity: 0.24,
@@ -927,6 +1031,7 @@ export class WorldBuilder {
     const ceilingMesh = new THREE.Mesh(ceilingGeo, ceilingMat);
     ceilingMesh.position.set(0, ARENA_CONFIG.CLOUD_CEILING_Y, 0);
     this.worldGroup.add(ceilingMesh);
+    this.cloudCeilingMesh = ceilingMesh;
 
     const lobeCenter = new THREE.IcosahedronGeometry(1.0, 1);
     const lobeLeft = new THREE.IcosahedronGeometry(0.76, 1);
@@ -955,26 +1060,22 @@ export class WorldBuilder {
       const angle = i * 2.39996;
       const dist = 80 + ((i * 37) % 440);
       const isLowDeck = i % 3 !== 0;
+      const x = Math.cos(angle) * dist;
       const y = isLowDeck ? 14 + (i % 7) * 9 : 295 + (i % 6) * 14;
+      const z = Math.sin(angle) * dist;
       const scaleX = 14 + (i % 18);
       const scaleY = 5.5 + (i % 6);
       const scaleZ = 10 + ((i * 3) % 14);
+      const rotY = (i * 0.5) % (Math.PI * 2);
 
-      const state: CloudInstanceState = {
-        x: Math.cos(angle) * dist,
-        y,
-        z: Math.sin(angle) * dist,
-        scaleX,
-        scaleY,
-        scaleZ,
-        rotY: (i * 0.5) % (Math.PI * 2),
+      this.cloudStates.push({
+        x,
         driftSpeed: 1.4 + (i % 5) * 0.55,
-      };
-      this.cloudStates.push(state);
+      });
 
-      _tmpVec1.set(state.x, state.y, state.z);
-      _tmpQuat1.setFromAxisAngle(_tmpVec2.set(0, 1, 0), state.rotY);
-      _tmpVec2.set(state.scaleX, state.scaleY, state.scaleZ);
+      _tmpVec1.set(x, y, z);
+      _tmpQuat1.setFromAxisAngle(_tmpVec2.set(0, 1, 0), rotY);
+      _tmpVec2.set(scaleX, scaleY, scaleZ);
       _tmpMat1.compose(_tmpVec1, _tmpQuat1, _tmpVec2);
       instancedClouds.setMatrixAt(i, _tmpMat1);
 
@@ -992,18 +1093,8 @@ export class WorldBuilder {
     this.cloudInstancedMesh = instancedClouds;
   }
 
-  private buildBoundaryBeacons(
-    stonePair: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture },
-  ): void {
+  private buildBoundaryBeacons(pillarMat: THREE.MeshStandardMaterial): void {
     const pillarGeo = new THREE.CylinderGeometry(2.2, 4.2, 52, 6);
-    const pillarMat = new THREE.MeshStandardMaterial({
-      map: stonePair.map,
-      bumpMap: stonePair.bumpMap,
-      bumpScale: 0.35,
-      color: 0xffffff,
-      roughness: 0.8,
-      metalness: 0.1,
-    });
     const beaconOrbGeo = new THREE.OctahedronGeometry(3.2, 0);
     const beaconOrbMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
@@ -1124,11 +1215,8 @@ export class WorldBuilder {
       scales[i] = 0.55 + ((i * 13) % 10) * 0.08;
     }
 
-    const posAttr = new THREE.BufferAttribute(positions, 3);
-    posAttr.setUsage(THREE.DynamicDrawUsage);
-
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', posAttr);
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
     geo.setAttribute('aScale', new THREE.BufferAttribute(scales, 1));
     geo.setDrawRange(0, quality === 'HIGH' ? AETHER_COUNT_HIGH : AETHER_COUNT_LOW);
@@ -1139,7 +1227,14 @@ export class WorldBuilder {
       opacity: 0.62,
       twinkleStrength: 0.25,
       useFog: false,
+      wrapBoxSize: AETHER_BOX_SIZE,
+      driftSpeedY: 1.6,
     });
+    (mat.uniforms.uFocusPos.value as THREE.Vector3).set(
+      ARENA_CONFIG.SPAWN_X,
+      ARENA_CONFIG.SPAWN_Y,
+      ARENA_CONFIG.SPAWN_Z,
+    );
 
     const pts = new THREE.Points(geo, mat);
     pts.frustumCulled = false;
@@ -1147,7 +1242,6 @@ export class WorldBuilder {
 
     this.aetherPoints = pts;
     this.aetherMaterial = mat;
-    this.aetherPositions = positions;
-    this.aetherPosAttr = posAttr;
   }
 }
+

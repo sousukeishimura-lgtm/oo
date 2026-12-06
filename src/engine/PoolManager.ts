@@ -70,15 +70,18 @@ export class PoolManager {
   private readonly particleMesh: THREE.InstancedMesh;
   private readonly particles: ParticleSlot[] = [];
   private particleCursor = 0;
+  private activeParticleCount = 0;
   private quality: QualityPreset;
 
   private readonly magicCircles: MagicCircleSlot[] = [];
   private circleCursor = 0;
+  private activeCircleCount = 0;
   private readonly sharedCircleGeo: THREE.PlaneGeometry;
   private readonly sharedCircleTex: THREE.CanvasTexture;
 
   private readonly beams: BeamSlot[] = [];
   private beamCursor = 0;
+  private activeBeamCount = 0;
   private readonly sharedBeamGeo: THREE.CylinderGeometry;
 
   private readonly warningLasers: WarningLaserSlot[] = [];
@@ -86,6 +89,7 @@ export class PoolManager {
 
   private readonly shockwaves: ShockwaveSlot[] = [];
   private shockwaveCursor = 0;
+  private activeShockwaveCount = 0;
   private readonly sharedShockwaveGeo: THREE.TorusGeometry;
 
   private elapsedTime = 0;
@@ -145,6 +149,8 @@ export class PoolManager {
     if (this.particleMesh.instanceColor) {
       this.particleMesh.instanceColor.needsUpdate = true;
     }
+    this.particleMesh.count = 0;
+    this.particleMesh.visible = false;
     this.rootGroup.add(this.particleMesh);
 
     // 2. Pre-allocate pooled magic circles
@@ -255,22 +261,25 @@ export class PoolManager {
   }
 
   public clearAll(): void {
-    this.scratchMat.makeScale(0, 0, 0);
-    for (let i = 0; i < this.particles.length; i++) {
+    for (let i = 0; i < this.activeParticleCount; i++) {
       this.particles[i].active = false;
-      this.particleMesh.setMatrixAt(i, this.scratchMat);
     }
-    this.particleMesh.instanceMatrix.needsUpdate = true;
+    this.activeParticleCount = 0;
+    this.particleCursor = 0;
+    this.particleMesh.count = 0;
+    this.particleMesh.visible = false;
 
     for (let i = 0; i < this.magicCircles.length; i++) {
       this.magicCircles[i].active = false;
       this.magicCircles[i].mesh.visible = false;
     }
+    this.activeCircleCount = 0;
     for (let i = 0; i < this.beams.length; i++) {
       this.beams[i].active = false;
       this.beams[i].coreMesh.visible = false;
       this.beams[i].auraMesh.visible = false;
     }
+    this.activeBeamCount = 0;
     for (let i = 0; i < this.warningLasers.length; i++) {
       this.warningLasers[i].active = false;
       this.warningLasers[i].mesh.visible = false;
@@ -279,6 +288,7 @@ export class PoolManager {
       this.shockwaves[i].active = false;
       this.shockwaves[i].mesh.visible = false;
     }
+    this.activeShockwaveCount = 0;
   }
 
   public spawnExplosion(
@@ -291,10 +301,19 @@ export class PoolManager {
   ): void {
     const actualCount =
       this.quality === 'LOW' ? Math.max(4, Math.floor(count * 0.5)) : count;
+    const arr = this.particleMesh.instanceMatrix.array as Float32Array;
+    const capacity = POOL_LIMITS.PARTICLES;
+    this.scratchColor.setHex(colorHex);
     for (let i = 0; i < actualCount; i++) {
-      const slotIndex = this.particleCursor;
+      let slotIndex: number;
+      if (this.activeParticleCount < capacity) {
+        slotIndex = this.activeParticleCount;
+        this.activeParticleCount++;
+      } else {
+        slotIndex = this.particleCursor;
+        this.particleCursor = (this.particleCursor + 1) % capacity;
+      }
       const slot = this.particles[slotIndex];
-      this.particleCursor = (this.particleCursor + 1) % POOL_LIMITS.PARTICLES;
 
       const u = Math.random() * 2 - 1;
       const theta = Math.random() * Math.PI * 2;
@@ -315,8 +334,32 @@ export class PoolManager {
       slot.rot = Math.random() * Math.PI * 2;
       slot.colorHex = colorHex;
 
-      this.particleMesh.setColorAt(slotIndex, this.scratchColor.setHex(colorHex));
+      const s = slot.baseScale;
+      const cosR = Math.cos(slot.rot) * s;
+      const sinR = Math.sin(slot.rot) * s;
+      const o = slotIndex * 16;
+      arr[o] = cosR;
+      arr[o + 1] = 0;
+      arr[o + 2] = -sinR;
+      arr[o + 3] = 0;
+      arr[o + 4] = 0;
+      arr[o + 5] = s;
+      arr[o + 6] = 0;
+      arr[o + 7] = 0;
+      arr[o + 8] = sinR;
+      arr[o + 9] = 0;
+      arr[o + 10] = cosR;
+      arr[o + 11] = 0;
+      arr[o + 12] = slot.x;
+      arr[o + 13] = slot.y;
+      arr[o + 14] = slot.z;
+      arr[o + 15] = 1;
+
+      this.particleMesh.setColorAt(slotIndex, this.scratchColor);
     }
+    this.particleMesh.count = this.activeParticleCount;
+    this.particleMesh.visible = this.activeParticleCount > 0;
+    this.particleMesh.instanceMatrix.needsUpdate = true;
     if (this.particleMesh.instanceColor) {
       this.particleMesh.instanceColor.needsUpdate = true;
     }
@@ -334,7 +377,10 @@ export class PoolManager {
     const slot = this.magicCircles[this.circleCursor];
     this.circleCursor = (this.circleCursor + 1) % POOL_LIMITS.MAGIC_CIRCLES;
 
-    slot.active = true;
+    if (!slot.active) {
+      slot.active = true;
+      this.activeCircleCount++;
+    }
     slot.age = 0;
     slot.lifetime = lifetime;
     slot.startScale = startScale;
@@ -362,7 +408,10 @@ export class PoolManager {
     const slot = this.shockwaves[this.shockwaveCursor];
     this.shockwaveCursor = (this.shockwaveCursor + 1) % POOL_LIMITS.SHOCKWAVES;
 
-    slot.active = true;
+    if (!slot.active) {
+      slot.active = true;
+      this.activeShockwaveCount++;
+    }
     slot.age = 0;
     slot.lifetime = lifetime;
     slot.startRadius = startRadius;
@@ -392,7 +441,10 @@ export class PoolManager {
     this.scratchVec3.copy(start).addScaledVector(this.scratchVec2, length * 0.5);
     this.scratchQuat.setFromUnitVectors(WORLD_UP, this.scratchVec2);
 
-    slot.active = true;
+    if (!slot.active) {
+      slot.active = true;
+      this.activeBeamCount++;
+    }
     slot.age = 0;
     slot.lifetime = lifetime;
     slot.baseRadius = radius;
@@ -458,94 +510,140 @@ export class PoolManager {
   public updateVFX(dt: number): void {
     this.elapsedTime += dt;
 
-    // 1. Update particles
-    let particleMatrixDirty = false;
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
-      if (!p.active) continue;
-      particleMatrixDirty = true;
-      p.age += dt;
-      if (p.age >= p.lifetime) {
-        p.active = false;
-        this.scratchMat.makeScale(0, 0, 0);
-        this.particleMesh.setMatrixAt(i, this.scratchMat);
-        continue;
-      }
+    // 1. Update particles (dense swap-remove + hoisted drag + direct Y-rotation/scale matrix write)
+    if (this.activeParticleCount > 0) {
       const drag = Math.exp(-3.2 * dt);
-      p.vx *= drag;
-      p.vy *= drag;
-      p.vz *= drag;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      p.rot += p.rotSpeed * dt;
+      const arr = this.particleMesh.instanceMatrix.array as Float32Array;
+      const particles = this.particles;
+      let colorDirty = false;
+      let i = 0;
 
-      const t = p.age / p.lifetime;
-      const s = p.baseScale * (1 - t);
-      this.scratchVec1.set(p.x, p.y, p.z);
-      this.scratchQuat.setFromAxisAngle(WORLD_UP, p.rot);
-      this.scratchVec2.set(s, s, s);
-      this.scratchMat.compose(this.scratchVec1, this.scratchQuat, this.scratchVec2);
-      this.particleMesh.setMatrixAt(i, this.scratchMat);
-    }
-    if (particleMatrixDirty) {
-      this.particleMesh.instanceMatrix.needsUpdate = true;
+      while (i < this.activeParticleCount) {
+        const p = particles[i];
+        p.age += dt;
+        if (p.age >= p.lifetime) {
+          const last = this.activeParticleCount - 1;
+          this.activeParticleCount = last;
+          if (i !== last) {
+            const moved = particles[last];
+            particles[i] = moved;
+            particles[last] = p;
+            p.active = false;
+            this.scratchColor.setHex(moved.colorHex);
+            this.particleMesh.setColorAt(i, this.scratchColor);
+            colorDirty = true;
+          } else {
+            p.active = false;
+          }
+          continue;
+        }
+
+        p.vx *= drag;
+        p.vy *= drag;
+        p.vz *= drag;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.rot += p.rotSpeed * dt;
+
+        const t = p.age / p.lifetime;
+        const s = p.baseScale * (1 - t);
+        const cosR = Math.cos(p.rot) * s;
+        const sinR = Math.sin(p.rot) * s;
+        const o = i * 16;
+        arr[o] = cosR;
+        arr[o + 1] = 0;
+        arr[o + 2] = -sinR;
+        arr[o + 3] = 0;
+        arr[o + 4] = 0;
+        arr[o + 5] = s;
+        arr[o + 6] = 0;
+        arr[o + 7] = 0;
+        arr[o + 8] = sinR;
+        arr[o + 9] = 0;
+        arr[o + 10] = cosR;
+        arr[o + 11] = 0;
+        arr[o + 12] = p.x;
+        arr[o + 13] = p.y;
+        arr[o + 14] = p.z;
+        arr[o + 15] = 1;
+        i++;
+      }
+
+      this.particleMesh.count = this.activeParticleCount;
+      const hasAny = this.activeParticleCount > 0;
+      this.particleMesh.visible = hasAny;
+      if (hasAny) {
+        this.particleMesh.instanceMatrix.needsUpdate = true;
+        if (colorDirty && this.particleMesh.instanceColor) {
+          this.particleMesh.instanceColor.needsUpdate = true;
+        }
+      }
     }
 
     // 2. Update magic circles
-    for (let i = 0; i < this.magicCircles.length; i++) {
-      const c = this.magicCircles[i];
-      if (!c.active) continue;
-      c.age += dt;
-      if (c.age >= c.lifetime) {
-        c.active = false;
-        c.mesh.visible = false;
-        continue;
+    if (this.activeCircleCount > 0) {
+      for (let i = 0; i < this.magicCircles.length; i++) {
+        const c = this.magicCircles[i];
+        if (!c.active) continue;
+        c.age += dt;
+        if (c.age >= c.lifetime) {
+          c.active = false;
+          this.activeCircleCount--;
+          c.mesh.visible = false;
+          continue;
+        }
+        const t = c.age / c.lifetime;
+        const scale = c.startScale + (c.endScale - c.startScale) * (1 - (1 - t) * (1 - t));
+        c.mesh.scale.setScalar(scale);
+        c.mesh.rotateZ(c.spinSpeed * dt);
+        c.material.opacity = (1 - t) * 0.92;
       }
-      const t = c.age / c.lifetime;
-      const scale = c.startScale + (c.endScale - c.startScale) * (1 - (1 - t) * (1 - t));
-      c.mesh.scale.setScalar(scale);
-      c.mesh.rotateZ(c.spinSpeed * dt);
-      c.material.opacity = (1 - t) * 0.92;
     }
 
     // 3. Update flowing GLSL plasma beams
-    for (let i = 0; i < this.beams.length; i++) {
-      const b = this.beams[i];
-      if (!b.active) continue;
-      b.age += dt;
-      if (b.age >= b.lifetime) {
-        b.active = false;
-        b.coreMesh.visible = false;
-        b.auraMesh.visible = false;
-        continue;
+    if (this.activeBeamCount > 0) {
+      for (let i = 0; i < this.beams.length; i++) {
+        const b = this.beams[i];
+        if (!b.active) continue;
+        b.age += dt;
+        if (b.age >= b.lifetime) {
+          b.active = false;
+          this.activeBeamCount--;
+          b.coreMesh.visible = false;
+          b.auraMesh.visible = false;
+          continue;
+        }
+        const t = b.age / b.lifetime;
+        const widthFade = 1 - t * 0.7;
+        b.coreMesh.scale.x = b.baseRadius * 0.72 * widthFade;
+        b.coreMesh.scale.z = b.baseRadius * 0.72 * widthFade;
+        b.auraMesh.scale.x = b.baseRadius * (1.18 + t * 0.45);
+        b.auraMesh.scale.z = b.baseRadius * (1.18 + t * 0.45);
+        b.beamMaterial.uniforms.uTime.value = this.elapsedTime;
+        b.beamMaterial.uniforms.uOpacity.value = (1 - t) * 0.98;
+        b.auraMaterial.opacity = (1 - t) * 0.36;
       }
-      const t = b.age / b.lifetime;
-      const widthFade = 1 - t * 0.7;
-      b.coreMesh.scale.x = b.baseRadius * 0.72 * widthFade;
-      b.coreMesh.scale.z = b.baseRadius * 0.72 * widthFade;
-      b.auraMesh.scale.x = b.baseRadius * (1.18 + t * 0.45);
-      b.auraMesh.scale.z = b.baseRadius * (1.18 + t * 0.45);
-      b.beamMaterial.uniforms.uTime.value = this.elapsedTime;
-      b.beamMaterial.uniforms.uOpacity.value = (1 - t) * 0.98;
-      b.auraMaterial.opacity = (1 - t) * 0.36;
     }
 
     // 4. Update 3D expanding shockwave rings
-    for (let i = 0; i < this.shockwaves.length; i++) {
-      const sw = this.shockwaves[i];
-      if (!sw.active) continue;
-      sw.age += dt;
-      if (sw.age >= sw.lifetime) {
-        sw.active = false;
-        sw.mesh.visible = false;
-        continue;
+    if (this.activeShockwaveCount > 0) {
+      for (let i = 0; i < this.shockwaves.length; i++) {
+        const sw = this.shockwaves[i];
+        if (!sw.active) continue;
+        sw.age += dt;
+        if (sw.age >= sw.lifetime) {
+          sw.active = false;
+          this.activeShockwaveCount--;
+          sw.mesh.visible = false;
+          continue;
+        }
+        const t = sw.age / sw.lifetime;
+        const eased = 1 - (1 - t) * (1 - t) * (1 - t);
+        const rad = sw.startRadius + (sw.endRadius - sw.startRadius) * eased;
+        sw.mesh.scale.setScalar(rad);
+        sw.material.opacity = (1 - t) * 0.95;
       }
-      const t = sw.age / sw.lifetime;
-      const eased = 1 - (1 - t) * (1 - t) * (1 - t);
-      const rad = sw.startRadius + (sw.endRadius - sw.startRadius) * eased;
-      sw.mesh.scale.setScalar(rad);
-      sw.material.opacity = (1 - t) * 0.95;
     }
   }
 
@@ -554,7 +652,9 @@ export class PoolManager {
     (this.particleMesh.material as THREE.Material).dispose();
 
     this.sharedCircleGeo.dispose();
-    this.sharedCircleTex.dispose();
+    if (!this.sharedCircleTex.userData?.sharedCached) {
+      this.sharedCircleTex.dispose();
+    }
     for (const c of this.magicCircles) c.material.dispose();
 
     this.sharedBeamGeo.dispose();

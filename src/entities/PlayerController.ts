@@ -246,7 +246,7 @@ export class PlayerController {
 
     this.broomTrail = new BroomTrail(this.scene, quality);
 
-    const chargeTex = createMagicCircleTexture('#7dd3fc', '#fef08a');
+    const chargeTex = createMagicCircleTexture('#38e4ff', '#fef08a');
     this.lanceChargeMat = new THREE.MeshBasicMaterial({
       map: chargeTex,
       transparent: true,
@@ -725,16 +725,21 @@ export class PlayerController {
 
       const b = applyArenaBoundaryInto(curX, curY, curZ, 0, 0, 0, 0.016, this.boundaryScratch);
       const t = resolveTowerCollisionInto(b.x, b.y, b.z, 0, 0, 0, this.towerScratch);
+      const hitTower =
+        Math.abs(t.x - b.x) > 1e-4 || Math.abs(t.z - b.z) > 1e-4;
       curX = t.x;
       curY = t.y;
       curZ = t.z;
 
       this.blinkParticlePos.set(curX, curY, curZ);
       pools.spawnExplosion(this.blinkParticlePos, WORLD_COLORS.BLINK_TRAIL, 4, 14, 0.75, 0.34);
+      if (hitTower) {
+        break;
+      }
     }
 
     this.position.set(curX, curY, curZ);
-    this.prevPosition.copy(this.position);
+    this.prevPosition.copy(this.blinkStartPos);
 
     // Spawn arrival afterimage magic circle & brief FOV kick
     pools.spawnMagicCircle(

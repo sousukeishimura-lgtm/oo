@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { GameSettings, QualityPreset, SkyTheme } from '../types/game';
 
 interface PauseSettingsModalProps {
@@ -9,13 +10,15 @@ interface PauseSettingsModalProps {
   onUpdateSettings: (partial: Partial<GameSettings>) => void;
 }
 
+const QUALITY_PRESETS: readonly QualityPreset[] = ['HIGH', 'LOW'];
+
 const SKY_OPTIONS: readonly { readonly id: SkyTheme; readonly label: string }[] = [
   { id: 'AZURE_DAY', label: 'DAY' },
   { id: 'CRIMSON_DUSK', label: 'DUSK' },
   { id: 'STARLIT_NIGHT', label: 'NIGHT' },
 ];
 
-export function PauseSettingsModal({
+export const PauseSettingsModal = memo(function PauseSettingsModal({
   settings,
   gamepadConnected,
   onResume,
@@ -151,7 +154,7 @@ export function PauseSettingsModal({
               role="group"
               aria-label="Graphics Quality"
             >
-              {(['HIGH', 'LOW'] as readonly QualityPreset[]).map((preset) => {
+              {QUALITY_PRESETS.map((preset) => {
                 const active = settings.quality === preset;
                 return (
                   <button
@@ -332,4 +335,4 @@ export function PauseSettingsModal({
       </div>
     </div>
   );
-}
+});

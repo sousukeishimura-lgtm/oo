@@ -1,11 +1,20 @@
 import * as THREE from 'three';
 import { WORLD_COLORS } from '../config/constants';
-import { clamp, expDamp, safeNormalize } from '../engine/MathUtils';
+import { clamp, expDamp } from '../engine/MathUtils';
 import type { QualityPreset } from '../types/game';
 
 const TRAIL_SEGMENTS = 20;
 const TRAIL_POINTS = TRAIL_SEGMENTS + 1;
 const VERTEX_COUNT = TRAIL_POINTS * 2;
+
+// Precomputed per-point ribbon taper & luminance fade curves (Zero-math in hot loop)
+const TRAIL_TAPER = new Float32Array(TRAIL_POINTS);
+const TRAIL_INTENSITY = new Float32Array(TRAIL_POINTS);
+for (let i = 0; i < TRAIL_POINTS; i++) {
+  const t = i / TRAIL_SEGMENTS;
+  TRAIL_TAPER[i] = (1 - t) * (1 - t * 0.35);
+  TRAIL_INTENSITY[i] = (1 - t) * (1 - t);
+}
 
 /**
  * Zero-GC camera-facing billboard Ribbon Trail emitting behind the witch's broom tail.
@@ -27,12 +36,7 @@ export class BroomTrail {
   private readonly histY = new Float32Array(TRAIL_POINTS);
   private readonly histZ = new Float32Array(TRAIL_POINTS);
 
-  // Pre-allocated scratch vectors & colors (never allocated in update)
-  private readonly currPt = new THREE.Vector3();
-  private readonly nextPt = new THREE.Vector3();
-  private readonly tangent = new THREE.Vector3();
-  private readonly toCam = new THREE.Vector3();
-  private readonly side = new THREE.Vector3();
+  // Pre-allocated scratch colors (never allocated in update)
   private readonly cyanColor = new THREE.Color(WORLD_COLORS.BROOM_RUNE);
   private readonly goldColor = new THREE.Color(WORLD_COLORS.RING_ACTIVE);
   private readonly activeColor = new THREE.Color(WORLD_COLORS.BROOM_RUNE);
@@ -142,44 +146,89 @@ export class BroomTrail {
     const g = this.activeColor.g * lum;
     const b = this.activeColor.b * lum;
 
+    const camX = cameraPos.x;
+    const camY = cameraPos.y;
+    const camZ = cameraPos.z;
+    const histX = this.histX;
+    const histY = this.histY;
+    const histZ = this.histZ;
+    const positions = this.positions;
+    const colors = this.colors;
+
     for (let i = 0; i < TRAIL_POINTS; i++) {
-      this.currPt.set(this.histX[i], this.histY[i], this.histZ[i]);
+      const cx = histX[i];
+      const cy = histY[i];
+      const cz = histZ[i];
 
+      let tx: number;
+      let ty: number;
+      let tz: number;
       if (i < TRAIL_POINTS - 1) {
-        this.nextPt.set(this.histX[i + 1], this.histY[i + 1], this.histZ[i + 1]);
-        this.tangent.copy(this.currPt).sub(this.nextPt);
+        tx = cx - histX[i + 1];
+        ty = cy - histY[i + 1];
+        tz = cz - histZ[i + 1];
       } else {
-        this.nextPt.set(this.histX[i - 1], this.histY[i - 1], this.histZ[i - 1]);
-        this.tangent.copy(this.nextPt).sub(this.currPt);
+        tx = histX[i - 1] - cx;
+        ty = histY[i - 1] - cy;
+        tz = histZ[i - 1] - cz;
       }
-      safeNormalize(this.tangent);
+      const tLenSq = tx * tx + ty * ty + tz * tz;
+      if (tLenSq > 1e-10) {
+        const invT = 1 / Math.sqrt(tLenSq);
+        tx *= invT;
+        ty *= invT;
+        tz *= invT;
+      } else {
+        tx = 0;
+        ty = 0;
+        tz = -1;
+      }
 
-      this.toCam.copy(cameraPos).sub(this.currPt);
-      safeNormalize(this.toCam);
-      this.side.crossVectors(this.tangent, this.toCam);
-      safeNormalize(this.side);
+      const toCamX = camX - cx;
+      const toCamY = camY - cy;
+      const toCamZ = camZ - cz;
 
-      const t = i / TRAIL_SEGMENTS;
-      const taper = (1 - t) * (1 - t * 0.35);
-      const halfW = baseHalfWidth * taper;
+      // Cross product tangent x toCam (direction only; normalize once below)
+      let sx = ty * toCamZ - tz * toCamY;
+      let sy = tz * toCamX - tx * toCamZ;
+      let sz = tx * toCamY - ty * toCamX;
+      const sLenSq = sx * sx + sy * sy + sz * sz;
+      if (sLenSq > 1e-10) {
+        const invS = 1 / Math.sqrt(sLenSq);
+        sx *= invS;
+        sy *= invS;
+        sz *= invS;
+      } else {
+        sx = 1;
+        sy = 0;
+        sz = 0;
+      }
+
+      const halfW = baseHalfWidth * TRAIL_TAPER[i];
+      const offX = sx * halfW;
+      const offY = sy * halfW;
+      const offZ = sz * halfW;
 
       const vBase = i * 6;
-      this.positions[vBase] = this.currPt.x - this.side.x * halfW;
-      this.positions[vBase + 1] = this.currPt.y - this.side.y * halfW;
-      this.positions[vBase + 2] = this.currPt.z - this.side.z * halfW;
+      positions[vBase] = cx - offX;
+      positions[vBase + 1] = cy - offY;
+      positions[vBase + 2] = cz - offZ;
 
-      this.positions[vBase + 3] = this.currPt.x + this.side.x * halfW;
-      this.positions[vBase + 4] = this.currPt.y + this.side.y * halfW;
-      this.positions[vBase + 5] = this.currPt.z + this.side.z * halfW;
+      positions[vBase + 3] = cx + offX;
+      positions[vBase + 4] = cy + offY;
+      positions[vBase + 5] = cz + offZ;
 
-      const intensity = (1 - t) * (1 - t);
-      this.colors[vBase] = r * intensity;
-      this.colors[vBase + 1] = g * intensity;
-      this.colors[vBase + 2] = b * intensity;
+      const intensity = TRAIL_INTENSITY[i];
+      const cr = r * intensity;
+      const cg = g * intensity;
+      const cb = b * intensity;
+      colors[vBase] = cr;
+      colors[vBase + 1] = cg;
+      colors[vBase + 2] = cb;
 
-      this.colors[vBase + 3] = r * intensity;
-      this.colors[vBase + 4] = g * intensity;
-      this.colors[vBase + 5] = b * intensity;
+      colors[vBase + 3] = cr;
+      colors[vBase + 4] = cg;
+      colors[vBase + 5] = cb;
     }
 
     this.posAttr.needsUpdate = true;

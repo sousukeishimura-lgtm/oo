@@ -81,8 +81,8 @@ export function createAtmosphericSkyMaterial(
         float horizonBand = exp(-abs(h - 0.01) * 14.0);
         col = mix(col, uHorizon, horizonBand * 0.28);
 
-        // Solar / Lunar core disc + multi-layer Mie forward-scattering corona
-        float cosTheta = max(dot(dir, normalize(uCelestialDir)), 0.0);
+        // Solar / Lunar core disc + multi-layer Mie forward-scattering corona (uCelestialDir pre-normalized on CPU)
+        float cosTheta = max(dot(dir, uCelestialDir), 0.0);
         float mieWide = pow(cosTheta, mix(5.0, 10.0, uIsMoon)) * mix(0.32, 0.16, uIsMoon);
         float corona = pow(cosTheta, mix(42.0, 64.0, uIsMoon)) * mix(0.68, 0.45, uIsMoon);
         float discEdge = mix(0.9968, 0.9962, uIsMoon);
@@ -172,7 +172,7 @@ export function createEnergyShieldMaterial(
 
       float hexEdgeDistance(vec2 p) {
         p = abs(p);
-        float c = dot(p, normalize(vec2(1.0, 1.7320508)));
+        float c = dot(p, vec2(0.5, 0.8660254));
         return max(c, p.x);
       }
 
@@ -280,6 +280,8 @@ export function createSoftGlowPointsMaterial(params: {
   opacity: number;
   twinkleStrength: number;
   useFog: boolean;
+  wrapBoxSize?: number;
+  driftSpeedY?: number;
 }): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -288,6 +290,9 @@ export function createSoftGlowPointsMaterial(params: {
       uSize: { value: params.pointSize },
       uOpacity: { value: params.opacity },
       uTwinkle: { value: params.twinkleStrength },
+      uFocusPos: { value: new THREE.Vector3() },
+      uBoxSize: { value: params.wrapBoxSize ?? 0 },
+      uDriftSpeedY: { value: params.driftSpeedY ?? 0 },
     },
     transparent: true,
     blending: THREE.AdditiveBlending,
@@ -300,9 +305,18 @@ export function createSoftGlowPointsMaterial(params: {
       uniform float uTime;
       uniform float uSize;
       uniform float uTwinkle;
+      uniform vec3 uFocusPos;
+      uniform float uBoxSize;
+      uniform float uDriftSpeedY;
       varying float vTwinkle;
       void main() {
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vec3 pos = position;
+        if (uBoxSize > 0.0) {
+          pos.y += uTime * uDriftSpeedY;
+          float halfBox = uBoxSize * 0.5;
+          pos = uFocusPos + mod(pos - uFocusPos + halfBox, uBoxSize) - halfBox;
+        }
+        vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
         float dist = max(-mvPos.z, 1.0);
         gl_PointSize = clamp((uSize * aScale * 260.0) / dist, 1.5, 22.0);
         vTwinkle = 1.0 - uTwinkle * (0.5 + 0.5 * sin(uTime * 2.4 + aPhase));
