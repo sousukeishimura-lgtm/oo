@@ -1,5 +1,14 @@
-import { DEFAULT_SETTINGS } from './constants';
-import type { DifficultyLevel, GameSettings, QualityPreset } from '../types/game';
+import { DEFAULT_LOADOUT, DEFAULT_SETTINGS } from './constants';
+import type {
+  DifficultyLevel,
+  GameSettings,
+  HeavySpellId,
+  MobilitySkillId,
+  PlayerLoadout,
+  PrimarySpellId,
+  QualityPreset,
+  SkyTheme,
+} from '../types/game';
 
 export const SETTINGS_STORAGE_KEY = 'aether_broom_settings_v1';
 
@@ -21,6 +30,44 @@ function parseDifficulty(value: unknown): DifficultyLevel {
   return value === 'HARD' || value === 'NORMAL' ? value : DEFAULT_SETTINGS.difficulty;
 }
 
+function parseSkyTheme(value: unknown): SkyTheme {
+  if (value === 'AZURE_DAY' || value === 'CRIMSON_DUSK' || value === 'STARLIT_NIGHT') {
+    return value;
+  }
+  return DEFAULT_SETTINGS.skyTheme;
+}
+
+function parsePrimary(value: unknown): PrimarySpellId {
+  return value === 'BOLT' || value === 'SPREAD' ? value : DEFAULT_LOADOUT.primary;
+}
+
+function parseHeavy(value: unknown): HeavySpellId {
+  return value === 'LANCE' || value === 'METEOR' ? value : DEFAULT_LOADOUT.heavy;
+}
+
+function parseMobility(value: unknown): MobilitySkillId {
+  return value === 'ROLL' || value === 'BLINK' ? value : DEFAULT_LOADOUT.mobility;
+}
+
+function parseLoadout(raw: unknown): PlayerLoadout {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_LOADOUT };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    primary: parsePrimary(obj.primary),
+    heavy: parseHeavy(obj.heavy),
+    mobility: parseMobility(obj.mobility),
+  };
+}
+
+function cloneDefaultSettings(): GameSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    loadout: { ...DEFAULT_LOADOUT },
+  };
+}
+
 function getDefaultStorage(): StorageLike | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -35,7 +82,7 @@ function getDefaultStorage(): StorageLike | null {
  */
 export function sanitizeSettings(raw: unknown): GameSettings {
   if (!raw || typeof raw !== 'object') {
-    return { ...DEFAULT_SETTINGS };
+    return cloneDefaultSettings();
   }
   const obj = raw as Record<string, unknown>;
   return {
@@ -61,6 +108,24 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     ),
     quality: parseQuality(obj.quality),
     difficulty: parseDifficulty(obj.difficulty),
+    skyTheme: parseSkyTheme(obj.skyTheme),
+    loadout: parseLoadout(obj.loadout),
+    gamepadSensitivity: clampNumber(
+      obj.gamepadSensitivity,
+      0.4,
+      2.5,
+      DEFAULT_SETTINGS.gamepadSensitivity,
+    ),
+    gamepadDeadzone: clampNumber(
+      obj.gamepadDeadzone,
+      0.05,
+      0.35,
+      DEFAULT_SETTINGS.gamepadDeadzone,
+    ),
+    gamepadVibration:
+      typeof obj.gamepadVibration === 'boolean'
+        ? obj.gamepadVibration
+        : DEFAULT_SETTINGS.gamepadVibration,
   };
 }
 
@@ -69,14 +134,14 @@ export function sanitizeSettings(raw: unknown): GameSettings {
  */
 export function loadSavedSettings(storage?: StorageLike | null): GameSettings {
   const target = storage === undefined ? getDefaultStorage() : storage;
-  if (!target) return { ...DEFAULT_SETTINGS };
+  if (!target) return cloneDefaultSettings();
   try {
     const raw = target.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
+    if (!raw) return cloneDefaultSettings();
     const parsed: unknown = JSON.parse(raw);
     return sanitizeSettings(parsed);
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return cloneDefaultSettings();
   }
 }
 

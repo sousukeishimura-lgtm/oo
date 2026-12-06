@@ -6,6 +6,7 @@ import {
   applyArenaBoundaryInto,
   clampPitch,
   computeBarrelRollComponents,
+  computeBarrelRollComponentsInto,
   computeSpeedLineIntensity,
   computeTargetBankAngle,
   computeTargetFov,
@@ -95,4 +96,9 @@ test('Zero-GC *Into physics variants reuse caller-owned output objects identical
   const retT = resolveTowerCollisionInto(8, 180, 0, -30, 0, 0, towerOut);
   assert.equal(retT, towerOut);
   assert.deepEqual(towerOut, resolveTowerCollision(8, 180, 0, -30, 0, 0));
+
+  const rollOut = { forwardSpeed: 0, lateralSpeed: 0 };
+  const retR = computeBarrelRollComponentsInto(68, 1, 0.75, rollOut);
+  assert.equal(retR, rollOut);
+  assert.deepEqual(rollOut, computeBarrelRollComponents(68, 1, 0.75));
 });

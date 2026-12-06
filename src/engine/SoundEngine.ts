@@ -1018,7 +1018,7 @@ export class SoundEngine {
     const out = this.sfxGain!;
     const jitter = 1 + (Math.random() * 2 - 1) * 0.04;
 
-    if (kind === 'ENEMY_SNIPE') {
+    if (kind === 'ENEMY_SNIPE' || kind === 'SOLARIS_SPEAR') {
       const osc = ctx.createOscillator();
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(1460 * jitter, now);
@@ -1042,28 +1042,34 @@ export class SoundEngine {
       return;
     }
 
-    if (kind === 'BOSS_HOMING_SPEAR') {
+    if (kind === 'BOSS_HOMING_SPEAR' || kind === 'SOLARIS_CORE_SPEAR') {
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(980 * jitter, now);
-      osc.frequency.exponentialRampToValueAtTime(410 * jitter, now + 0.17);
+      osc.frequency.setValueAtTime(
+        (kind === 'SOLARIS_CORE_SPEAR' ? 1240 : 980) * jitter,
+        now,
+      );
+      osc.frequency.exponentialRampToValueAtTime(410 * jitter, now + 0.18);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.11, now + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+      g.gain.linearRampToValueAtTime(0.12, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.19);
 
       osc.connect(g);
       g.connect(out);
       osc.start(now);
-      osc.stop(now + 0.19);
+      osc.stop(now + 0.2);
       return;
     }
 
-    if (kind === 'BOSS_RING_ORB') {
+    if (kind === 'BOSS_RING_ORB' || kind === 'SOLARIS_FLARE') {
       const osc = ctx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(430 * jitter, now);
+      osc.frequency.setValueAtTime(
+        (kind === 'SOLARIS_FLARE' ? 540 : 430) * jitter,
+        now,
+      );
       osc.frequency.exponentialRampToValueAtTime(185 * jitter, now + 0.11);
 
       const g = ctx.createGain();
@@ -1075,6 +1081,11 @@ export class SoundEngine {
       g.connect(out);
       osc.start(now);
       osc.stop(now + 0.13);
+      return;
+    }
+
+    if (kind === 'ENEMY_SLASH') {
+      this.playBladeDash();
       return;
     }
 
@@ -1092,6 +1103,283 @@ export class SoundEngine {
     g.connect(out);
     osc.start(now);
     osc.stop(now + 0.1);
+  }
+
+  /**
+   * 8c. Stardust Spread: crisp 3-bolt fanned arcane shimmer.
+   */
+  public playSpread(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+    const baseFreqs = [960, 1140, 1320];
+
+    for (let i = 0; i < 3; i++) {
+      const t = now + i * 0.016;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreqs[i], t);
+      osc.frequency.exponentialRampToValueAtTime(290, t + 0.08);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.1, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.088);
+
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.095);
+    }
+  }
+
+  /**
+   * 8d. Meteor Flare launch: heavy fiery whoosh + descending solar resonance.
+   */
+  public playMeteorFire(): void {
+    if (!this.canPlaySfx() || !this.noiseBuffer) return;
+    this.stopLanceCharge();
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.28);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1100, now);
+    lp.frequency.exponentialRampToValueAtTime(240, now + 0.28);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.32);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const nLp = ctx.createBiquadFilter();
+    nLp.type = 'bandpass';
+    nLp.frequency.setValueAtTime(920, now);
+    nLp.frequency.exponentialRampToValueAtTime(260, now + 0.28);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.22, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+    noise.connect(nLp);
+    nLp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.31);
+  }
+
+  /**
+   * 8e. Meteor Flare detonation: colossal sub-bass boom + fiery shockwave rumble.
+   */
+  public playMeteorExplode(): void {
+    if (!this.canPlaySfx() || !this.noiseBuffer) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(118, now);
+    sub.frequency.exponentialRampToValueAtTime(26, now + 0.58);
+
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.42, now + 0.015);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+
+    sub.connect(subGain);
+    subGain.connect(out);
+    sub.start(now);
+    sub.stop(now + 0.65);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1400, now);
+    lp.frequency.exponentialRampToValueAtTime(95, now + 0.62);
+
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(0.34, now + 0.018);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.64);
+
+    noise.connect(lp);
+    lp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.66);
+  }
+
+  /**
+   * 8f. Astral Blink: crisp spatial phase-shift chime + upward crystalline sweep.
+   */
+  public playBlink(): void {
+    if (!this.canPlaySfx() || !this.noiseBuffer) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(2240, now + 0.14);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.19);
+
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.21);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(2400, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.14, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+    noise.connect(hp);
+    hp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.15);
+  }
+
+  /**
+   * 8g. Warden Shield metallic clang when blocking frontal normal fire.
+   */
+  public playShieldHit(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const partials = [920, 1480];
+    for (let i = 0; i < partials.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'square';
+      osc.frequency.setValueAtTime(partials[i], now);
+      osc.frequency.exponentialRampToValueAtTime(partials[i] * 0.82, now + 0.12);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.14 : 0.05, now + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.13);
+
+      osc.connect(g);
+      g.connect(out);
+      osc.start(now);
+      osc.stop(now + 0.14);
+    }
+  }
+
+  /**
+   * 8h. Warden Shield Break crystalline shatter burst.
+   */
+  public playShieldBreak(): void {
+    if (!this.canPlaySfx() || !this.noiseBuffer) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const shards = [1760, 1318, 987, 659];
+    for (let i = 0; i < shards.length; i++) {
+      const t = now + i * 0.025;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(shards[i], t);
+      osc.frequency.exponentialRampToValueAtTime(shards[i] * 0.65, t + 0.16);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.14, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.18);
+
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.19);
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3200, now);
+    bp.Q.value = 1.4;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.24, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.3);
+  }
+
+  /**
+   * 8i. Blade Witch high-speed emerald dash & wind-slash SFX.
+   */
+  public playBladeDash(): void {
+    if (!this.canPlaySfx() || !this.noiseBuffer) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 3.2;
+    bp.frequency.setValueAtTime(850, now);
+    bp.frequency.exponentialRampToValueAtTime(2900, now + 0.08);
+    bp.frequency.exponentialRampToValueAtTime(520, now + 0.24);
+
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(0.26, now + 0.02);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.26);
+
+    const slash = ctx.createOscillator();
+    slash.type = 'sawtooth';
+    slash.frequency.setValueAtTime(1680, now);
+    slash.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.09, now);
+    sGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.15);
+
+    slash.connect(sGain);
+    sGain.connect(out);
+    slash.start(now);
+    slash.stop(now + 0.16);
   }
 
   /**
@@ -1251,8 +1539,36 @@ export class SoundEngine {
 
   /**
    * 10b. Countdown tick (3, 2, 1) and launch fanfare (FLY!).
+   * Safely resumes a freshly-created suspended AudioContext so the very first "3" tick never drops.
    */
   public playCountdownTick(isGo: boolean): void {
+    if (this.isDisposed || this.isMuted || this.masterVolume <= 0.001) return;
+    if (!this.ctx) {
+      this.unlock();
+    }
+    const ctx = this.ctx;
+    if (!ctx || !this.sfxGain) return;
+
+    if (ctx.state === 'running') {
+      this.triggerCountdownTickNow(isGo);
+      return;
+    }
+
+    if (ctx.state === 'suspended') {
+      ctx
+        .resume()
+        .then(() => {
+          if (this.ctx === ctx && this.canPlaySfx()) {
+            this.triggerCountdownTickNow(isGo);
+          }
+        })
+        .catch(() => {
+          // Ignore browser autoplay rejection
+        });
+    }
+  }
+
+  private triggerCountdownTickNow(isGo: boolean): void {
     if (!this.canPlaySfx()) return;
     const ctx = this.ctx!;
     const out = this.sfxGain!;

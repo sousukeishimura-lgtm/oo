@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ProjectedEnemyMarker } from '../types/game';
+import type { EnemyArchetype, ProjectedEnemyMarker } from '../types/game';
 
 const RADAR_RADIUS_PX = 50;
 const RADAR_MAX_RANGE_M = 320;
@@ -11,6 +11,7 @@ export interface RadarBlipSlot {
   dx: number;
   dy: number;
   dz: number;
+  archetype: EnemyArchetype;
   isBoss: boolean;
   isHardLocked: boolean;
 }
@@ -27,17 +28,43 @@ interface DamagePopupSlot {
   offsetX: number;
 }
 
-function getArchetypeLabel(archetype: ProjectedEnemyMarker['archetype']): string {
-  if (archetype === 'BOSS') return 'ARC WITCH';
-  if (archetype === 'SNIPER') return 'SNIPER';
-  return 'SCOUT';
+function getArchetypeLabel(archetype: EnemyArchetype): string {
+  switch (archetype) {
+    case 'BOSS':
+      return 'ARC WITCH';
+    case 'BOSS_SOLARIS':
+      return 'SOLARIS';
+    case 'BLADE':
+      return 'BLADE';
+    case 'WARDEN':
+      return 'WARDEN';
+    case 'SNIPER':
+      return 'SNIPER';
+    default:
+      return 'SCOUT';
+  }
+}
+
+function getArchetypeAccentColor(archetype: EnemyArchetype): string {
+  switch (archetype) {
+    case 'BOSS_SOLARIS':
+      return '#fbbf24';
+    case 'BOSS':
+      return '#e879f9';
+    case 'BLADE':
+      return '#34d399';
+    case 'WARDEN':
+      return '#60a5fa';
+    default:
+      return '#f87171';
+  }
 }
 
 /**
  * Dedicated 60FPS 2D Canvas overlay rendering:
- * 1. 3D->2D enemy target brackets, first-order lead prediction reticles & off-screen arrows.
+ * 1. 3D->2D enemy target brackets, Warden shield gauges, first-order lead prediction reticles & off-screen arrows.
  * 2. Head-up 2D Mini-Radar (320m range, out-of-range edge clamp, ▲/●/▼ altitude delta) in top-right.
- * 3. Zero-GC 32-slot Floating Damage Popups (white standard hits, gold scale-pop Lance & Reflect crits).
+ * 3. Zero-GC 32-slot Floating Damage Popups (white standard hits, gold scale-pop Lance/Meteor/Reflect/Break crits).
  * Runs synchronously after WebGL render every frame with zero React re-renders.
  */
 export class TargetOverlayRenderer {
@@ -159,6 +186,8 @@ export class TargetOverlayRenderer {
     // 1. Target Brackets, Lead Reticles & Off-screen Arrows
     for (let i = 0; i < count; i++) {
       const m = markers[i];
+      const isBoss = m.archetype === 'BOSS' || m.archetype === 'BOSS_SOLARIS';
+      const archetypeColor = getArchetypeAccentColor(m.archetype);
 
       if (m.onScreen && m.inFront) {
         const x = m.screenX * w;
@@ -167,11 +196,8 @@ export class TargetOverlayRenderer {
           ? '#fbbf24'
           : m.isSoftLocked
             ? '#38e4ff'
-            : m.archetype === 'BOSS'
-              ? '#e879f9'
-              : '#f87171';
-        const half =
-          m.archetype === 'BOSS' ? 34 : m.isHardLocked ? 26 : 21;
+            : archetypeColor;
+        const half = isBoss ? 34 : m.isHardLocked ? 26 : 21;
         const corner = Math.round(half * 0.44);
 
         // Lead prediction reticle + subtle connector line (drawn underneath bracket)
@@ -265,7 +291,8 @@ export class TargetOverlayRenderer {
         // Top Archetype + Status label dark plate
         let label = getArchetypeLabel(m.archetype);
         if (m.isHardLocked) label += ' · LOCK';
-        if (m.isStunned) label += ' · STUN';
+        if (m.isBroken) label += ' · BREAK';
+        else if (m.isStunned) label += ' · STUN';
         if (m.isTelegraphing) label += ' !';
 
         ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -276,18 +303,32 @@ export class TargetOverlayRenderer {
 
         ctx.fillStyle = 'rgba(10, 18, 34, 0.82)';
         ctx.fillRect(x - plateW * 0.5, plateY - plateH * 0.5, plateW, plateH);
-        ctx.fillStyle = m.isTelegraphing ? '#fca5a5' : color;
+        ctx.fillStyle = m.isBroken
+          ? '#fde047'
+          : m.isTelegraphing
+            ? '#fca5a5'
+            : color;
         ctx.fillText(label, x, plateY + 0.5);
 
-        // Bottom compact HP bar & distance readout
-        const barW = m.archetype === 'BOSS' ? 62 : 48;
+        // Bottom compact Shield Bar (Warden) + HP bar & distance readout
+        const barW = isBoss ? 62 : 48;
         const barH = 4;
-        const barY = y + half + 7;
+        let barY = y + half + 7;
+
+        if (m.shieldMax > 0 && m.shieldHp > 0) {
+          const shRatio = Math.max(0, Math.min(1, m.shieldHp / m.shieldMax));
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.9)';
+          ctx.fillRect(x - barW * 0.5 - 1, barY - 1, barW + 2, 5);
+          ctx.fillStyle = '#60a5fa';
+          ctx.fillRect(x - barW * 0.5, barY, barW * shRatio, 3);
+          barY += 6;
+        }
+
         const hpRatio = m.maxHp > 0 ? Math.max(0, Math.min(1, m.hp / m.maxHp)) : 0;
 
         ctx.fillStyle = 'rgba(2, 6, 23, 0.9)';
         ctx.fillRect(x - barW * 0.5 - 1, barY - 1, barW + 2, barH + 2);
-        ctx.fillStyle = m.archetype === 'BOSS' ? '#e879f9' : '#f87171';
+        ctx.fillStyle = archetypeColor;
         ctx.fillRect(x - barW * 0.5, barY, barW * hpRatio, barH);
 
         const distText = `${Math.round(m.distance)}m`;
@@ -301,13 +342,12 @@ export class TargetOverlayRenderer {
         // Off-screen directional arrow on elliptical perimeter
         const ax = cx + Math.cos(m.offscreenAngleRad) * rx;
         const ay = cy + Math.sin(m.offscreenAngleRad) * ry;
-        const arrowSize = m.archetype === 'BOSS' ? 14 : 10;
-        const arrowFill =
-          m.archetype === 'BOSS'
-            ? '#e879f9'
-            : m.isHardLocked
-              ? '#fbbf24'
-              : '#f87171';
+        const arrowSize = isBoss ? 14 : 10;
+        const arrowFill = isBoss
+          ? archetypeColor
+          : m.isHardLocked
+            ? '#fbbf24'
+            : archetypeColor;
 
         ctx.save();
         ctx.translate(ax, ay);
@@ -360,7 +400,7 @@ export class TargetOverlayRenderer {
       const sy = (1 - this.projScratch.y) * 0.5 * h - 12 - t * 44;
       const alpha = t < 0.68 ? 1 : Math.max(0, 1 - (t - 0.68) / 0.32);
 
-      // Subtle pop-in scale punch for Starlight Lance & Just Guard reflections
+      // Subtle pop-in scale punch for Starlight Lance, Meteor, Break & Just Guard reflections
       const popScale =
         p.isCrit && t < 0.16 ? 1.38 - (t / 0.16) * 0.38 : 1.0;
 
@@ -464,9 +504,7 @@ export class TargetOverlayRenderer {
       const ey = cy + py;
       const fillColor = b.isHardLocked
         ? '#fbbf24'
-        : b.isBoss
-          ? '#e879f9'
-          : '#f87171';
+        : getArchetypeAccentColor(b.archetype);
       const symSize = b.isBoss ? 5.0 : b.isHardLocked ? 4.2 : 3.4;
 
       ctx.fillStyle = fillColor;

@@ -11,7 +11,29 @@ export type QualityPreset = 'HIGH' | 'LOW';
 
 export type DifficultyLevel = 'NORMAL' | 'HARD';
 
-export type EnemyArchetype = 'SCOUT' | 'SNIPER' | 'BOSS';
+export type SkyTheme = 'AZURE_DAY' | 'CRIMSON_DUSK' | 'STARLIT_NIGHT';
+
+export type InputDeviceKind = 'KEYBOARD_MOUSE' | 'GAMEPAD';
+
+export type PrimarySpellId = 'BOLT' | 'SPREAD';
+
+export type HeavySpellId = 'LANCE' | 'METEOR';
+
+export type MobilitySkillId = 'ROLL' | 'BLINK';
+
+export interface PlayerLoadout {
+  primary: PrimarySpellId;
+  heavy: HeavySpellId;
+  mobility: MobilitySkillId;
+}
+
+export type EnemyArchetype =
+  | 'SCOUT'
+  | 'SNIPER'
+  | 'BLADE'
+  | 'WARDEN'
+  | 'BOSS'
+  | 'BOSS_SOLARIS';
 
 export type EnemyAIState =
   | 'APPROACH'
@@ -22,18 +44,30 @@ export type EnemyAIState =
   | 'STUNNED'
   | 'DYING';
 
-export type BossAttackKind = 'ARCANE_RING' | 'HOMING_SPEARS' | 'ASTRAL_CANNON';
+export type BossAttackKind =
+  | 'ARCANE_RING'
+  | 'HOMING_SPEARS'
+  | 'ASTRAL_CANNON'
+  | 'SOLAR_FLARE'
+  | 'JUDGEMENT_RAY'
+  | 'SUNBURST_NOVA';
 
 export type ProjectileOwner = 'PLAYER' | 'ENEMY';
 
 export type ProjectileKind =
   | 'PLAYER_BOLT'
+  | 'PLAYER_SPREAD'
   | 'PLAYER_HOMING'
+  | 'PLAYER_METEOR'
   | 'PLAYER_REFLECT'
   | 'ENEMY_BOLT'
   | 'ENEMY_SNIPE'
+  | 'ENEMY_SLASH'
   | 'BOSS_RING_ORB'
-  | 'BOSS_HOMING_SPEAR';
+  | 'BOSS_HOMING_SPEAR'
+  | 'SOLARIS_FLARE'
+  | 'SOLARIS_SPEAR'
+  | 'SOLARIS_CORE_SPEAR';
 
 export type RankGrade = 'S' | 'A' | 'B' | 'C';
 
@@ -44,6 +78,11 @@ export interface GameSettings {
   bgmVolume: number;
   quality: QualityPreset;
   difficulty: DifficultyLevel;
+  skyTheme: SkyTheme;
+  loadout: PlayerLoadout;
+  gamepadSensitivity: number;
+  gamepadDeadzone: number;
+  gamepadVibration: boolean;
 }
 
 export interface DifficultyRecord {
@@ -97,7 +136,9 @@ export interface PlayerInputFrame {
   hardLockPressed: boolean; // Tab or MMB edge
   mouseDeltaX: number;
   mouseDeltaY: number;
-  pausePressed: boolean; // P or Escape
+  lookRateX: number; // Analog right-stick horizontal look input [-1, 1]
+  lookRateY: number; // Analog right-stick vertical look input [-1, 1]
+  pausePressed: boolean; // P, Escape, or Gamepad Start
 }
 
 export interface ProjectedEnemyMarker {
@@ -111,6 +152,9 @@ export interface ProjectedEnemyMarker {
   distance: number;
   hp: number;
   maxHp: number;
+  shieldHp: number;
+  shieldMax: number;
+  isBroken: boolean;
   isSoftLocked: boolean;
   isHardLocked: boolean;
   isTelegraphing: boolean;
@@ -120,6 +164,7 @@ export interface ProjectedEnemyMarker {
 }
 
 export interface BossHudInfo {
+  archetype: 'BOSS' | 'BOSS_SOLARIS';
   name: string;
   hp: number;
   maxHp: number;
@@ -177,6 +222,9 @@ export interface HudSnapshot {
   boundaryWarning: boolean;
   boundaryProximity: number; // 0 (safe) .. 1 (at boundary)
   pointerLocked: boolean;
+  activeInputDevice: InputDeviceKind;
+  gamepadConnected: boolean;
+  loadout: PlayerLoadout;
   speedLineIntensity: number; // 0..1
   webglContextLost: boolean;
   // Combat & Spell HUD
@@ -185,7 +233,7 @@ export interface HudSnapshot {
   homingCooldownMax: number;
   lanceCooldown: number;
   lanceCooldownMax: number;
-  lanceChargeProgress: number; // 0..1 while charging Starlight Lance
+  lanceChargeProgress: number; // 0..1 while charging Heavy spell
   barrierActive: boolean;
   barrierCooldown: number;
   barrierJustGuardWindow: boolean;
@@ -193,6 +241,7 @@ export interface HudSnapshot {
   justGuardBannerTimer: number;
   damageFlashTimer: number;
   bossWarningTimer: number;
+  bossWarningName: string;
   reticleSpread: number;
   hardLockEnemyId: number | null;
   softLockEnemyId: number | null;

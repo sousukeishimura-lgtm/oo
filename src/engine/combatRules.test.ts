@@ -12,7 +12,9 @@ import type { StorageLike } from '../config/settingsStorage';
 import {
   buildResultSummary,
   computeRank,
+  computeSplashDamage,
   evaluateIncomingHit,
+  evaluateWardenDefense,
   selectSoftLockTarget,
 } from './combatRules';
 
@@ -229,3 +231,79 @@ describe('recordsStorage - evaluateAndMergeRecord & difficulty isolation', () =>
     });
   });
 });
+
+describe('combatRules - computeSplashDamage', () => {
+  it('returns maxDamage at center, minDamage at exact edge, linear falloff inside, and 0 outside radius', () => {
+    assert.equal(computeSplashDamage(0, 22, 68, 34), 68);
+    assert.equal(computeSplashDamage(11, 22, 68, 34), 51);
+    assert.equal(computeSplashDamage(22, 22, 68, 34), 34);
+    assert.equal(computeSplashDamage(22.1, 22, 68, 34), 0);
+    assert.equal(computeSplashDamage(-5, 22, 68, 34), 68);
+  });
+});
+
+describe('combatRules - evaluateWardenDefense', () => {
+  it('reduces frontal normal shot HP damage by 75% and drains shieldHp', () => {
+    const res = evaluateWardenDefense({
+      rawDamage: 20,
+      shieldHp: 60,
+      frontDot: 0.9,
+      isPiercing: false,
+    });
+    assert.equal(res.hpDamage, 5);
+    assert.equal(res.shieldDamage, 20);
+    assert.equal(res.shieldBlocked, true);
+    assert.equal(res.shieldBroken, false);
+    assert.equal(res.stunSec, 0);
+  });
+
+  it('breaks shield and stuns for 1.8s when frontal normal shot depletes remaining shieldHp', () => {
+    const res = evaluateWardenDefense({
+      rawDamage: 20,
+      shieldHp: 15,
+      frontDot: 0.5,
+      isPiercing: false,
+    });
+    assert.equal(res.shieldBroken, true);
+    assert.equal(res.shieldDamage, 15);
+    assert.equal(res.stunSec, 1.8);
+  });
+
+  it('shatters shield immediately with full HP damage and 1.8s stun on piercing Lance/Reflect/Meteor', () => {
+    const res = evaluateWardenDefense({
+      rawDamage: 55,
+      shieldHp: 60,
+      frontDot: 0.95,
+      isPiercing: true,
+    });
+    assert.equal(res.hpDamage, 55);
+    assert.equal(res.shieldDamage, 60);
+    assert.equal(res.shieldBroken, true);
+    assert.equal(res.stunSec, 1.8);
+  });
+
+  it('deals full unmitigated HP damage when flanking from behind outside front 140-degree cone', () => {
+    const res = evaluateWardenDefense({
+      rawDamage: 16,
+      shieldHp: 60,
+      frontDot: 0.1, // cos(70 deg) ~= 0.342
+      isPiercing: false,
+    });
+    assert.equal(res.hpDamage, 16);
+    assert.equal(res.shieldDamage, 0);
+    assert.equal(res.shieldBlocked, false);
+    assert.equal(res.shieldBroken, false);
+  });
+
+  it('deals full damage with no shield interaction once shieldHp is already 0', () => {
+    const res = evaluateWardenDefense({
+      rawDamage: 12,
+      shieldHp: 0,
+      frontDot: 1.0,
+      isPiercing: false,
+    });
+    assert.equal(res.hpDamage, 12);
+    assert.equal(res.shieldBroken, false);
+  });
+});
+

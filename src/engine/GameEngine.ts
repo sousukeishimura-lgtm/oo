@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   ARENA_CONFIG,
   CAMERA_CONFIG,
@@ -54,6 +58,10 @@ export class GameEngine {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
+  private readonly composer: EffectComposer | null;
+  private readonly renderPass: RenderPass | null;
+  private readonly bloomPass: UnrealBloomPass | null;
+  private readonly outputPass: OutputPass | null;
   private readonly world: WorldBuilder;
   private readonly pools: PoolManager;
   private readonly player: PlayerController;
@@ -114,7 +122,10 @@ export class GameEngine {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.onRecordsUpdated = onRecordsUpdated;
-    this.settings = { ...initialSettings };
+    this.settings = {
+      ...initialSettings,
+      loadout: { ...initialSettings.loadout },
+    };
     this.isSoftwareGl = detectSoftwareWebGL();
 
     const width = Math.max(container.clientWidth, 1);
@@ -149,11 +160,35 @@ export class GameEngine {
     canvas.dataset.testid = 'game-canvas';
     this.container.appendChild(canvas);
 
+    // Selective Bloom post-processing pipeline (allocated only on hardware WebGL; active on HIGH quality)
+    if (!this.isSoftwareGl) {
+      this.composer = new EffectComposer(this.renderer);
+      this.renderPass = new RenderPass(this.scene, this.camera);
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(width, height),
+        0.42,
+        0.48,
+        0.88,
+      );
+      this.outputPass = new OutputPass();
+      this.composer.addPass(this.renderPass);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(this.outputPass);
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(width, height);
+    } else {
+      this.composer = null;
+      this.renderPass = null;
+      this.bloomPass = null;
+      this.outputPass = null;
+    }
+
     this.world = new WorldBuilder(
       this.scene,
       this.renderer,
       this.isSoftwareGl,
       this.settings.quality,
+      this.settings.skyTheme,
     );
     this.pools = new PoolManager(this.scene, this.settings.quality);
     this.player = new PlayerController(this.scene, this.settings.quality);
@@ -172,6 +207,7 @@ export class GameEngine {
         dx: 0,
         dy: 0,
         dz: 0,
+        archetype: 'SCOUT',
         isBoss: false,
         isHardLocked: false,
       });
@@ -180,6 +216,12 @@ export class GameEngine {
     this.input = new InputManager(canvas, {
       onPointerLockChange: this.handlePointerLockChange,
       onPauseShortcut: this.handlePauseShortcut,
+      onGamepadDisconnected: this.handleGamepadDisconnected,
+      onGamepadStartPressed: this.handleGamepadStartPressed,
+      onGamepadConfirmPressed: this.handleGamepadConfirmPressed,
+      onInputDeviceChange: this.handleInputDeviceChange,
+      initialGamepadDeadzone: this.settings.gamepadDeadzone,
+      initialGamepadVibration: this.settings.gamepadVibration,
     });
 
     canvas.addEventListener('click', this.handleCanvasClick);
@@ -200,7 +242,7 @@ export class GameEngine {
     }
 
     // Draw frame 0 immediately so initial paint never flashes a blank canvas
-    this.renderer.render(this.scene, this.camera);
+    this.renderScene();
     if (autostart) {
       this.updateEnemyHudProjections();
       this.renderTargetOverlay();
@@ -221,7 +263,9 @@ export class GameEngine {
     this.setState('COUNTDOWN');
     this.sound.playCountdownTick(false);
     this.player.snapCameraRig(this.camera);
-    this.input.requestPointerLock();
+    if (this.input.getActiveInputDevice() !== 'GAMEPAD') {
+      this.input.requestPointerLock();
+    }
     this.renderer.domElement.focus();
   }
 
@@ -258,7 +302,9 @@ export class GameEngine {
     this.sound.unlock();
     this.sound.setMuted(false);
     this.setState(this.pausedFromState);
-    this.input.requestPointerLock();
+    if (this.input.getActiveInputDevice() !== 'GAMEPAD') {
+      this.input.requestPointerLock();
+    }
     this.renderer.domElement.focus();
   }
 
@@ -294,28 +340,74 @@ export class GameEngine {
   }
 
   public updateSettings(partial: Partial<GameSettings>): void {
-    this.settings = { ...this.settings, ...partial };
+    this.settings = {
+      ...this.settings,
+      ...partial,
+      loadout: partial.loadout
+        ? { ...this.settings.loadout, ...partial.loadout }
+        : this.settings.loadout,
+    };
+
+    let needsImmediateRender = false;
+
     if (partial.quality) {
       this.applyPixelRatio();
+      const width = Math.max(this.container.clientWidth, 1);
+      const height = Math.max(this.container.clientHeight, 1);
+      if (this.composer) {
+        this.composer.setPixelRatio(this.renderer.getPixelRatio());
+        this.composer.setSize(width, height);
+      }
+      this.bloomPass?.setSize(width, height);
       this.renderer.shadowMap.enabled =
         !this.isSoftwareGl && this.settings.quality === 'HIGH';
       this.world.setQuality(this.settings.quality);
       this.pools.setQuality(this.settings.quality);
       this.player.setQuality(this.settings.quality);
+      needsImmediateRender = true;
     }
+
+    if (partial.skyTheme) {
+      this.world.setSkyTheme(this.settings.skyTheme);
+      needsImmediateRender = true;
+    }
+
     if (partial.difficulty) {
       this.enemies.setDifficulty(this.settings.difficulty);
     }
+
     if (typeof partial.masterVolume === 'number') {
       this.sound.setMasterVolume(this.settings.masterVolume);
     }
+
     if (typeof partial.bgmVolume === 'number') {
       this.sound.setBgmVolume(this.settings.bgmVolume);
+    }
+
+    if (
+      typeof partial.gamepadDeadzone === 'number' ||
+      typeof partial.gamepadVibration === 'boolean'
+    ) {
+      this.input.setGamepadConfig(
+        this.settings.gamepadDeadzone,
+        this.settings.gamepadVibration,
+      );
+    }
+
+    if (needsImmediateRender) {
+      this.renderScene();
+    }
+
+    if (partial.loadout || partial.difficulty) {
+      this.emitHudSnapshot();
     }
   }
 
   public getSettings(): GameSettings {
-    return { ...this.settings };
+    return {
+      ...this.settings,
+      loadout: { ...this.settings.loadout },
+    };
   }
 
   public requestPointerLock(): void {
@@ -351,10 +443,23 @@ export class GameEngine {
     this.player.dispose();
     this.pools.dispose();
     this.world.dispose();
+
+    this.bloomPass?.dispose();
+    this.outputPass?.dispose();
+    this.composer?.dispose();
     this.renderer.dispose();
 
     if (canvas.parentElement === this.container) {
       this.container.removeChild(canvas);
+    }
+  }
+
+  private renderScene(): void {
+    if (this.webglContextLost) return;
+    if (this.composer && !this.isSoftwareGl && this.settings.quality === 'HIGH') {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
     }
   }
 
@@ -486,6 +591,46 @@ export class GameEngine {
     }
   };
 
+  private readonly handleGamepadDisconnected = (): void => {
+    if (
+      this.state === 'PLAYING' ||
+      this.state === 'COUNTDOWN' ||
+      this.state === 'WAVE_CLEAR'
+    ) {
+      this.pauseGame();
+    } else {
+      this.emitHudSnapshot();
+    }
+  };
+
+  private readonly handleGamepadStartPressed = (): void => {
+    if (this.state === 'TITLE') {
+      this.startFlight();
+    } else if (
+      this.state === 'PLAYING' ||
+      this.state === 'COUNTDOWN' ||
+      this.state === 'WAVE_CLEAR'
+    ) {
+      this.pauseGame();
+    } else if (this.state === 'PAUSED') {
+      this.resumeGame();
+    } else if (this.state === 'VICTORY' || this.state === 'GAME_OVER') {
+      this.startFlight();
+    }
+  };
+
+  private readonly handleGamepadConfirmPressed = (): void => {
+    if (this.state === 'TITLE') {
+      this.startFlight();
+    } else if (this.state === 'VICTORY' || this.state === 'GAME_OVER') {
+      this.startFlight();
+    }
+  };
+
+  private readonly handleInputDeviceChange = (): void => {
+    this.emitHudSnapshot();
+  };
+
   private readonly handleVisibilityChange = (): void => {
     if (document.hidden) {
       this.sound.setMuted(true);
@@ -509,9 +654,14 @@ export class GameEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.applyPixelRatio();
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(width, height);
+    }
+    this.bloomPass?.setSize(width, height);
     this.targetOverlay.resize(width, height);
     if (!this.webglContextLost) {
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene();
       this.renderTargetOverlay();
     }
   };
@@ -598,10 +748,8 @@ export class GameEngine {
       this.targetOverlay.updatePopups(clampedRawDt);
     }
 
-    // 9. Render 3D scene + synchronous 60FPS 2D target/radar/damage overlay
-    if (!this.webglContextLost) {
-      this.renderer.render(this.scene, this.camera);
-    }
+    // 9. Render 3D scene (with selective Bloom on HIGH hardware GL) + synchronous 60FPS 2D overlay
+    this.renderScene();
     this.renderTargetOverlay();
 
     // 10. Throttled HUD snapshot push (~25Hz)
@@ -615,12 +763,33 @@ export class GameEngine {
   };
 
   private readonly combatEvents: ProjectileCombatEvents = {
-    onEnemyDamaged: (enemyId, damage, stunSec, hitPos, isCrit) => {
+    onEnemyDamaged: (enemyId, damage, stunSec, hitPos, isCrit, isPiercing, hitFromPos) => {
       this.hitMarkerTimer = MAGIC_CONFIG.HIT_MARKER_DURATION;
-      this.sound.playHit();
-      this.targetOverlay.spawnDamageNumber(hitPos, damage, isCrit);
-      const result = this.enemies.applyDamage(enemyId, damage, stunSec);
+      const result = this.enemies.applyDamage(
+        enemyId,
+        damage,
+        stunSec,
+        isPiercing,
+        hitFromPos,
+      );
       if (!result) return;
+
+      this.targetOverlay.spawnDamageNumber(
+        hitPos,
+        result.actualDamage,
+        isCrit || result.shieldBroken,
+      );
+
+      if (result.shieldBroken) {
+        this.sound.playShieldBreak();
+        this.hitStopTimer = Math.max(this.hitStopTimer, 0.045);
+        this.player.addCameraShake(0.32);
+        this.input.triggerRumble(160, 0.7, 0.5);
+      } else if (result.shieldBlocked) {
+        this.sound.playShieldHit();
+      } else {
+        this.sound.playHit();
+      }
 
       if (result.isBoss && !result.killed) {
         // Seamless BGM shift if boss crossed into Phase 2 (<= 50% HP)
@@ -645,12 +814,15 @@ export class GameEngine {
         }
 
         if (result.isBoss && this.state === 'PLAYING') {
-          // Stage 1: 0.14s boss-kill hitstop + 0.65 camera shake + clear hostile shots
+          // Stage 1: 0.14s boss-kill hitstop + 0.65 camera shake + clear hostile shots & active casts
           this.hitStopTimer = Math.max(this.hitStopTimer, 0.14);
           this.player.addCameraShake(0.65);
+          this.player.cancelActiveSpells();
+          this.sound.stopLanceCharge();
           this.pendingBossVictory = true;
           this.projectiles.clearAll();
           this.sound.setBgmMode('NONE');
+          this.input.triggerRumble(380, 0.9, 1.0);
         } else {
           this.hitStopTimer = Math.max(this.hitStopTimer, 0.03);
           this.player.addCameraShake(0.22);
@@ -664,6 +836,7 @@ export class GameEngine {
       }
       this.damageFlashTimer = guarded ? 0.12 : 0.25;
       this.sound.playPlayerDamage(guarded);
+      this.input.triggerRumble(200, 0.4, 0.8);
       if (!guarded) {
         this.combo = 0;
         this.comboTimer = 0;
@@ -682,7 +855,16 @@ export class GameEngine {
       this.hitStopTimer = Math.max(this.hitStopTimer, MAGIC_CONFIG.JUST_GUARD_HITSTOP);
       this.player.onJustGuardSuccess();
       this.sound.playJustGuard();
-      // Golden shockwave ring VFX around player on Just Guard
+      this.input.triggerRumble(140, 0.85, 0.65);
+      // Golden shockwave + magic circle VFX around player on Just Guard
+      this.pools.spawnShockwave(
+        this.player.position,
+        this.player.getOrientation(),
+        0xfef08a,
+        2.0,
+        14.0,
+        0.45,
+      );
       this.pools.spawnMagicCircle(
         this.player.position,
         this.player.getOrientation(),
@@ -693,6 +875,15 @@ export class GameEngine {
         5.5,
       );
       this.pools.spawnExplosion(this.player.position, 0xfef08a, 16, 26, 1.15, 0.42);
+    },
+    onMeteorExplode: () => {
+      this.sound.playMeteorExplode();
+      this.hitStopTimer = Math.max(this.hitStopTimer, 0.05);
+      this.player.addCameraShake(0.45);
+      this.input.triggerRumble(220, 0.7, 0.85);
+    },
+    onBladeCountered: (bladeEnemyId) => {
+      this.enemies.applyBladeCounterStun(bladeEnemyId);
     },
   };
 
@@ -719,7 +910,7 @@ export class GameEngine {
       this.titleOrbitAngle += CAMERA_CONFIG.TITLE_ORBIT_SPEED * dt;
       this.updateTitleCamera();
       this.player.updateHover(dt);
-      this.world.update(dt);
+      this.world.update(dt, this.camera.position);
       this.sound.updateWind(0, false, false);
       return;
     }
@@ -733,7 +924,7 @@ export class GameEngine {
       this.countdownTimer -= dt;
       this.player.updateHover(dt, this.camera);
       this.pools.updateVFX(dt);
-      this.world.update(dt);
+      this.world.update(dt, this.player.position);
       this.updateEnemyHudProjections();
       this.sound.updateWind(6, false, true);
 
@@ -757,7 +948,7 @@ export class GameEngine {
       // Dramatic 0.25x slow-motion scene continues in background behind ResultScreen
       this.player.updateHover(dt, this.camera);
       this.pools.updateVFX(dt);
-      this.world.update(dt);
+      this.world.update(dt, this.player.position);
       this.sound.updateWind(0, false, false);
       return;
     }
@@ -767,11 +958,24 @@ export class GameEngine {
       this.flyBannerTimer = Math.max(0, this.flyBannerTimer - dt);
     }
 
-    if (this.state === 'PLAYING') {
+    const isBossOutro = this.pendingBossVictory || this.bossOutroTimer > 0;
+
+    if (this.state === 'PLAYING' && !isBossOutro) {
       this.combatElapsedSec += dt;
     }
 
-    // Hard lock-on toggle / cycle (Tab or Middle Click)
+    // Disable combat spell/lock inputs during boss defeat slow-motion outro
+    if (isBossOutro) {
+      inputFrame.primaryFireHeld = false;
+      inputFrame.primaryFirePressed = false;
+      inputFrame.homingPressed = false;
+      inputFrame.lancePressed = false;
+      inputFrame.barrierHeld = false;
+      inputFrame.barrierPressed = false;
+      inputFrame.hardLockPressed = false;
+    }
+
+    // Hard lock-on toggle / cycle (Tab, MMB, or Gamepad R3)
     if (inputFrame.hardLockPressed) {
       this.toggleHardLock();
     }
@@ -780,7 +984,7 @@ export class GameEngine {
       this.enemies.getEnemyById(this.hardLockEnemyId) ??
       this.enemies.getEnemyById(this.softLockEnemyId);
 
-    // 4. Player flight + 4 magic spells
+    // 4. Player flight + loadout spells & mobility
     this.player.updatePlaying(
       dt,
       inputFrame,
@@ -789,7 +993,15 @@ export class GameEngine {
       (ringId) => {
         this.world.notifyRingPassed(ringId);
         this.sound.playRingBoost();
-        // Radiant burst VFX around player & arcane stone ring on pass-through
+        // Radiant burst + 3D expanding shockwave ring on stone ring pass-through
+        this.pools.spawnShockwave(
+          this.player.position,
+          this.player.getOrientation(),
+          0xfbbf24,
+          2.5,
+          16.0,
+          0.5,
+        );
         this.pools.spawnExplosion(
           this.player.position,
           0xfbbf24,
@@ -815,16 +1027,23 @@ export class GameEngine {
         onFireBolt: (origin, direction) => {
           this.projectiles.spawnPlayerBolt(origin, direction);
           this.sound.playBolt();
+          this.input.triggerRumble(35, 0.12, 0.0);
+        },
+        onFireSpread: (origin, direction, right) => {
+          this.projectiles.spawnPlayerSpread(origin, direction, right);
+          this.sound.playSpread();
+          this.input.triggerRumble(45, 0.18, 0.0);
         },
         onFireHoming: (origin, fwd, right, up, targetId) => {
           this.projectiles.spawnPlayerHomingSalvo(origin, fwd, right, up, targetId);
           this.sound.playHomingSalvo();
         },
-        onLanceChargeStart: () => {
-          this.sound.playLanceCharge(MAGIC_CONFIG.LANCE_CHARGE_TIME);
+        onLanceChargeStart: (duration) => {
+          this.sound.playLanceCharge(duration);
         },
         onFireLance: (origin, direction) => {
           this.sound.playLanceFire();
+          this.input.triggerRumble(180, 0.5, 0.75);
           const hits = this.projectiles.fireStarlightLance(
             origin,
             direction,
@@ -836,11 +1055,20 @@ export class GameEngine {
             this.player.addCameraShake(0.35);
           }
         },
+        onFireMeteor: (origin, direction) => {
+          this.projectiles.spawnPlayerMeteor(origin, direction);
+          this.sound.playMeteorFire();
+          this.input.triggerRumble(160, 0.45, 0.65);
+        },
         onBarrierOpen: () => {
           this.sound.playBarrierOpen();
         },
         onBarrelRoll: () => {
           this.sound.playBarrelRoll();
+        },
+        onBlink: () => {
+          this.sound.playBlink();
+          this.input.triggerRumble(60, 0.25, 0.2);
         },
       },
     );
@@ -873,8 +1101,24 @@ export class GameEngine {
             this.combatEvents,
           );
         },
+        fireSolarisJudgementBeam: (origin, direction) => {
+          this.sound.playLanceFire();
+          this.projectiles.fireSolarisJudgementBeam(
+            origin,
+            direction,
+            this.player.position,
+            this.player.forwardDir,
+            this.player.isInvulnerable(),
+            this.player.isBarrierActive(),
+            this.player.getBarrierElapsed(),
+            this.combatEvents,
+          );
+        },
         onEnemyTelegraph: (isBoss) => {
           this.sound.playEnemyTelegraph(isBoss);
+        },
+        onBladeDash: () => {
+          this.sound.playBladeDash();
         },
       });
     } else if (this.state === 'PLAYING' && this.bossOutroTimer > 0) {
@@ -893,9 +1137,9 @@ export class GameEngine {
       this.combatEvents,
     );
 
-    // 7 & 8. VFX & World
+    // 7 & 8. VFX & World (pass player position for wrap-around 3D Aether particles)
     this.pools.updateVFX(dt);
-    this.world.update(dt);
+    this.world.update(dt, this.player.position);
 
     // Update 3D->2D enemy projections & soft-lock
     this.updateEnemyHudProjections();
@@ -995,7 +1239,8 @@ export class GameEngine {
         slot.dx = e.position.x - px;
         slot.dy = e.position.y - py;
         slot.dz = e.position.z - pz;
-        slot.isBoss = e.archetype === 'BOSS';
+        slot.archetype = e.archetype;
+        slot.isBoss = e.archetype === 'BOSS' || e.archetype === 'BOSS_SOLARIS';
         slot.isHardLocked = e.id === this.hardLockEnemyId;
       }
 
@@ -1094,13 +1339,16 @@ export class GameEngine {
       boundaryWarning: t.boundaryWarning,
       boundaryProximity: t.boundaryProximity,
       pointerLocked: this.input.getPointerLocked(),
+      activeInputDevice: this.input.getActiveInputDevice(),
+      gamepadConnected: this.input.isGamepadConnected(),
+      loadout: { ...this.settings.loadout },
       speedLineIntensity: t.speedLineIntensity,
       webglContextLost: this.webglContextLost,
       boltCooldown: t.boltCooldown,
       homingCooldown: t.homingCooldown,
       homingCooldownMax: MAGIC_CONFIG.HOMING_COOLDOWN,
       lanceCooldown: t.lanceCooldown,
-      lanceCooldownMax: MAGIC_CONFIG.LANCE_COOLDOWN,
+      lanceCooldownMax: t.lanceCooldownMax,
       lanceChargeProgress: t.lanceChargeProgress,
       barrierActive: t.barrierActive,
       barrierCooldown: t.barrierCooldown,
@@ -1109,6 +1357,7 @@ export class GameEngine {
       justGuardBannerTimer: this.justGuardBannerTimer,
       damageFlashTimer: this.damageFlashTimer,
       bossWarningTimer: this.bossWarningTimer,
+      bossWarningName: this.settings.difficulty === 'HARD' ? 'SOLARIS' : 'ARC WITCH',
       reticleSpread: t.reticleSpread,
       hardLockEnemyId: this.hardLockEnemyId,
       softLockEnemyId: this.softLockEnemyId,

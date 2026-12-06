@@ -29,20 +29,39 @@ export function computeTargetBankAngle(mouseTurnRate: number, strafeInput: numbe
   return combined * FLIGHT_CONFIG.MAX_BANK_RAD;
 }
 
+export interface BarrelRollComponents {
+  forwardSpeed: number;
+  lateralSpeed: number;
+}
+
 /**
- * Computes preserved forward speed and instantaneous lateral dodge speed during a barrel roll.
+ * Zero-GC writer for preserved forward speed and instantaneous lateral dodge speed during a barrel roll.
  * Ensures Q/E barrel roll never brakes forward flight momentum.
+ */
+export function computeBarrelRollComponentsInto(
+  preservedForwardSpeed: number,
+  rollDirection: number,
+  rollRatio: number,
+  out: BarrelRollComponents,
+): BarrelRollComponents {
+  const clampedRatio = clamp(rollRatio, 0, 1);
+  out.forwardSpeed = Math.max(0, preservedForwardSpeed);
+  out.lateralSpeed = rollDirection * FLIGHT_CONFIG.ROLL_SPEED * (0.55 + 0.45 * clampedRatio);
+  return out;
+}
+
+/**
+ * Pure wrapper around computeBarrelRollComponentsInto for deterministic unit tests.
  */
 export function computeBarrelRollComponents(
   preservedForwardSpeed: number,
   rollDirection: number,
   rollRatio: number,
-): { forwardSpeed: number; lateralSpeed: number } {
-  const clampedRatio = clamp(rollRatio, 0, 1);
-  return {
-    forwardSpeed: Math.max(0, preservedForwardSpeed),
-    lateralSpeed: rollDirection * FLIGHT_CONFIG.ROLL_SPEED * (0.55 + 0.45 * clampedRatio),
-  };
+): BarrelRollComponents {
+  return computeBarrelRollComponentsInto(preservedForwardSpeed, rollDirection, rollRatio, {
+    forwardSpeed: 0,
+    lateralSpeed: 0,
+  });
 }
 
 export interface TowerCollisionResult {

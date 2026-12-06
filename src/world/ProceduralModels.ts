@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { WORLD_COLORS } from '../config/constants';
+import { SKY_THEME_PALETTES, WORLD_COLORS } from '../config/constants';
+import type { EnemyArchetype, SkyTheme } from '../types/game';
+import { createEnergyShieldMaterial } from './Shaders';
 
 export interface PlayerModelRig {
   root: THREE.Group;
@@ -12,6 +14,11 @@ export interface PlayerModelRig {
   staffOrb: THREE.Mesh;
   staffOrbMaterial: THREE.MeshStandardMaterial;
   hatGroup: THREE.Group;
+}
+
+export interface TexturePair {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
 }
 
 /**
@@ -114,20 +121,26 @@ export function createMagicCircleTexture(
 }
 
 /**
- * Generates a tileable procedural weathered limestone texture for the ancient tower and rings.
+ * Generates tileable procedural weathered limestone diffuse + recessed masonry bumpMap.
  */
-export function createStoneTexture(maxAnisotropy: number): THREE.CanvasTexture {
+export function createStoneTexturePair(maxAnisotropy: number): TexturePair {
   const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const cCtx = colorCanvas.getContext('2d');
 
-  if (ctx) {
-    ctx.fillStyle = '#d6d1c6';
-    ctx.fillRect(0, 0, size, size);
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
 
-    // Subtle masonry blocks
+  if (cCtx && bCtx) {
+    cCtx.fillStyle = '#d6d1c6';
+    cCtx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#d0d0d0';
+    bCtx.fillRect(0, 0, size, size);
+
     const rows = 8;
     const rowH = size / rows;
     for (let r = 0; r < rows; r++) {
@@ -137,105 +150,223 @@ export function createStoneTexture(maxAnisotropy: number): THREE.CanvasTexture {
       const stagger = (r % 2) * (colW * 0.5);
       for (let c = -1; c <= cols; c++) {
         const shade = 204 + ((r * 19 + c * 37) & 15) - 7;
-        ctx.fillStyle = `rgb(${shade}, ${shade - 4}, ${shade - 12})`;
-        ctx.fillRect(c * colW + stagger + 1, y + 1, colW - 2, rowH - 2);
+        cCtx.fillStyle = `rgb(${shade}, ${shade - 4}, ${shade - 12})`;
+        cCtx.fillRect(c * colW + stagger + 1.5, y + 1.5, colW - 3, rowH - 3);
+
+        // Raised stone block face vs dark recessed mortar seams
+        const bVal = 198 + ((r * 13 + c * 29) & 31);
+        bCtx.fillStyle = `rgb(${bVal}, ${bVal}, ${bVal})`;
+        bCtx.fillRect(c * colW + stagger + 2, y + 2, colW - 4, rowH - 4);
       }
-      ctx.fillStyle = 'rgba(72, 68, 60, 0.28)';
-      ctx.fillRect(0, y, size, 1.5);
+      cCtx.fillStyle = 'rgba(72, 68, 60, 0.3)';
+      cCtx.fillRect(0, y, size, 2);
+      bCtx.fillStyle = 'rgb(34, 34, 34)';
+      bCtx.fillRect(0, y, size, 2.5);
     }
 
-    // Fine mineral speckle
     for (let i = 0; i < 900; i++) {
       const px = (i * 73) % size;
       const py = (i * 139) % size;
       const alpha = (i % 5) * 0.03 + 0.04;
-      ctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${alpha})` : `rgba(55,50,45,${alpha})`;
-      ctx.fillRect(px, py, 2, 2);
+      cCtx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${alpha})` : `rgba(55,50,45,${alpha})`;
+      cCtx.fillRect(px, py, 2, 2);
+      bCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(20,20,20,0.16)';
+      bCtx.fillRect(px, py, 2, 2);
     }
   }
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(3, 6);
-  texture.anisotropy = maxAnisotropy;
-  texture.needsUpdate = true;
-  return texture;
+  const configure = (canvas: HTMLCanvasElement, isColor: boolean): THREE.CanvasTexture => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 6);
+    tex.anisotropy = maxAnisotropy;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    map: configure(colorCanvas, true),
+    bumpMap: configure(bumpCanvas, false),
+  };
+}
+
+export function createStoneTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const pair = createStoneTexturePair(maxAnisotropy);
+  pair.bumpMap.dispose();
+  return pair.map;
 }
 
 /**
- * Generates a stratified highland rock texture for floating island undersides.
+ * Generates stratified highland rock diffuse + deep fracture bumpMap for floating island undersides.
  */
-export function createRockTexture(maxAnisotropy: number): THREE.CanvasTexture {
+export function createRockTexturePair(maxAnisotropy: number): TexturePair {
   const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const cCtx = colorCanvas.getContext('2d');
 
-  if (ctx) {
-    ctx.fillStyle = '#6f7785';
-    ctx.fillRect(0, 0, size, size);
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  if (cCtx && bCtx) {
+    cCtx.fillStyle = '#6f7785';
+    cCtx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#808080';
+    bCtx.fillRect(0, 0, size, size);
 
     for (let y = 0; y < size; y += 6) {
-      const v = 98 + Math.round(Math.sin(y * 0.14) * 16 + Math.cos(y * 0.37) * 9);
-      ctx.fillStyle = `rgb(${v}, ${v + 5}, ${v + 13})`;
-      ctx.fillRect(0, y, size, 6);
+      const wave = Math.sin(y * 0.14) * 16 + Math.cos(y * 0.37) * 9;
+      const v = 98 + Math.round(wave);
+      cCtx.fillStyle = `rgb(${v}, ${v + 5}, ${v + 13})`;
+      cCtx.fillRect(0, y, size, 6);
+
+      const bv = Math.max(20, Math.min(240, 128 + Math.round(wave * 2.6)));
+      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+      bCtx.fillRect(0, y, size, 6);
     }
 
-    for (let i = 0; i < 700; i++) {
+    for (let i = 0; i < 720; i++) {
       const px = (i * 97) % size;
       const py = (i * 53) % size;
-      const w = 4 + (i % 12);
-      ctx.fillStyle = i % 3 === 0 ? 'rgba(40,46,56,0.22)' : 'rgba(200,210,224,0.14)';
-      ctx.fillRect(px, py, w, 2);
+      const w = 4 + (i % 14);
+      cCtx.fillStyle = i % 3 === 0 ? 'rgba(40,46,56,0.24)' : 'rgba(200,210,224,0.14)';
+      cCtx.fillRect(px, py, w, 2);
+
+      bCtx.fillStyle = i % 3 === 0 ? 'rgba(18,18,18,0.45)' : 'rgba(245,245,245,0.25)';
+      bCtx.fillRect(px, py, w, 2);
     }
   }
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(2, 2);
-  texture.anisotropy = maxAnisotropy;
-  texture.needsUpdate = true;
-  return texture;
+  const configure = (canvas: HTMLCanvasElement, isColor: boolean): THREE.CanvasTexture => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(2, 2);
+    tex.anisotropy = maxAnisotropy;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    map: configure(colorCanvas, true),
+    bumpMap: configure(bumpCanvas, false),
+  };
+}
+
+export function createRockTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const pair = createRockTexturePair(maxAnisotropy);
+  pair.bumpMap.dispose();
+  return pair.map;
 }
 
 /**
- * Generates a vibrant highland meadow grass texture for floating island caps.
+ * Generates vibrant highland meadow grass diffuse + fine turf bumpMap.
  */
-export function createGrassTexture(maxAnisotropy: number): THREE.CanvasTexture {
+export function createGrassTexturePair(maxAnisotropy: number): TexturePair {
   const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const cCtx = colorCanvas.getContext('2d');
 
-  if (ctx) {
-    ctx.fillStyle = '#4e8a5b';
-    ctx.fillRect(0, 0, size, size);
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  if (cCtx && bCtx) {
+    cCtx.fillStyle = '#4e8a5b';
+    cCtx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#787878';
+    bCtx.fillRect(0, 0, size, size);
 
     for (let i = 0; i < 1200; i++) {
       const px = (i * 61) % size;
       const py = (i * 113) % size;
       const r = 2 + (i % 5);
-      ctx.fillStyle = i % 3 === 0 ? 'rgba(124, 189, 108, 0.32)' : 'rgba(48, 98, 66, 0.28)';
-      ctx.beginPath();
-      ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.fill();
+      cCtx.fillStyle = i % 3 === 0 ? 'rgba(124, 189, 108, 0.34)' : 'rgba(48, 98, 66, 0.28)';
+      cCtx.beginPath();
+      cCtx.arc(px, py, r, 0, Math.PI * 2);
+      cCtx.fill();
+
+      bCtx.fillStyle = i % 3 === 0 ? 'rgba(220,220,220,0.32)' : 'rgba(40,40,40,0.28)';
+      bCtx.beginPath();
+      bCtx.arc(px, py, r, 0, Math.PI * 2);
+      bCtx.fill();
     }
   }
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(3, 3);
-  texture.anisotropy = maxAnisotropy;
-  texture.needsUpdate = true;
-  return texture;
+  const configure = (canvas: HTMLCanvasElement, isColor: boolean): THREE.CanvasTexture => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 3);
+    tex.anisotropy = maxAnisotropy;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    map: configure(colorCanvas, true),
+    bumpMap: configure(bumpCanvas, false),
+  };
+}
+
+export function createGrassTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const pair = createGrassTexturePair(maxAnisotropy);
+  pair.bumpMap.dispose();
+  return pair.map;
+}
+
+/**
+ * Generates cascading waterfall streak & foam CanvasTexture (scrolled vertically each frame).
+ */
+export function createWaterfallTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const w = 128;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, 'rgba(125, 211, 252, 0.0)');
+    grad.addColorStop(0.18, 'rgba(186, 230, 253, 0.55)');
+    grad.addColorStop(0.5, 'rgba(224, 242, 254, 0.78)');
+    grad.addColorStop(0.82, 'rgba(186, 230, 253, 0.55)');
+    grad.addColorStop(1, 'rgba(125, 211, 252, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Vertical frothy streams
+    for (let i = 0; i < 60; i++) {
+      const sx = 16 + ((i * 29) % (w - 32));
+      const sy = (i * 53) % h;
+      const len = 26 + (i % 48);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.52)' : 'rgba(125, 211, 252, 0.4)';
+      ctx.fillRect(sx, sy, 2 + (i % 3), len);
+      if (sy + len > h) {
+        ctx.fillRect(sx, 0, 2 + (i % 3), sy + len - h);
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 3);
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**
@@ -282,9 +413,10 @@ export function createCloudSeaTexture(maxAnisotropy: number): THREE.CanvasTextur
 }
 
 /**
- * Generates a seamless vertical atmospheric sky gradient texture for the sky dome.
+ * Generates a seamless vertical atmospheric sky gradient texture for a given SkyTheme.
  */
-export function createSkyDomeTexture(): THREE.CanvasTexture {
+export function createSkyDomeTexture(theme: SkyTheme = 'AZURE_DAY'): THREE.CanvasTexture {
+  const p = SKY_THEME_PALETTES[theme];
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 512;
@@ -292,12 +424,12 @@ export function createSkyDomeTexture(): THREE.CanvasTexture {
 
   if (ctx) {
     const grad = ctx.createLinearGradient(0, 0, 0, 512);
-    grad.addColorStop(0.0, '#17427d'); // High zenith cobalt
-    grad.addColorStop(0.24, '#2e72bd'); // Crisp upper azure
-    grad.addColorStop(0.44, '#79bae9'); // Bright mid-sky
-    grad.addColorStop(0.54, '#d9eefc'); // Sunlit horizon band
-    grad.addColorStop(0.62, '#d2e6f7'); // Cloud-sea haze
-    grad.addColorStop(1.0, '#b5d0e8'); // Deep lower mist
+    grad.addColorStop(0.0, p.skyZenith);
+    grad.addColorStop(0.24, p.skyUpper);
+    grad.addColorStop(0.44, p.skyMid);
+    grad.addColorStop(0.54, p.skyHorizon);
+    grad.addColorStop(0.64, p.skyCloudHaze);
+    grad.addColorStop(1.0, p.skyLower);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 512);
   }
@@ -309,30 +441,49 @@ export function createSkyDomeTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates polished walnut wood grain for the broomstick shaft.
+ * Generates polished walnut wood grain diffuse + fine grain bumpMap for the broomstick shaft.
  */
-function createWoodTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
+function createWoodTexturePair(): TexturePair {
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = 128;
+  colorCanvas.height = 128;
+  const cCtx = colorCanvas.getContext('2d');
 
-  if (ctx) {
-    ctx.fillStyle = '#6c3e22';
-    ctx.fillRect(0, 0, 128, 128);
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = 128;
+  bumpCanvas.height = 128;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  if (cCtx && bCtx) {
+    cCtx.fillStyle = '#6c3e22';
+    cCtx.fillRect(0, 0, 128, 128);
+    bCtx.fillStyle = '#808080';
+    bCtx.fillRect(0, 0, 128, 128);
     for (let x = 0; x < 128; x += 3) {
-      const shade = 88 + Math.round(Math.sin(x * 0.4) * 14);
-      ctx.fillStyle = `rgb(${shade}, ${Math.round(shade * 0.56)}, ${Math.round(shade * 0.32)})`;
-      ctx.fillRect(x, 0, 2, 128);
+      const wave = Math.sin(x * 0.4) * 14;
+      const shade = 88 + Math.round(wave);
+      cCtx.fillStyle = `rgb(${shade}, ${Math.round(shade * 0.56)}, ${Math.round(shade * 0.32)})`;
+      cCtx.fillRect(x, 0, 2, 128);
+
+      const bv = 128 + Math.round(wave * 3.2);
+      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+      bCtx.fillRect(x, 0, 2, 128);
     }
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.needsUpdate = true;
-  return tex;
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.needsUpdate = true;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.needsUpdate = true;
+
+  return { map, bumpMap };
 }
 
 /**
@@ -344,15 +495,16 @@ export function createPlayerWitchModel(): PlayerModelRig {
   const bankGroup = new THREE.Group();
   root.add(bankGroup);
 
-  const woodTex = createWoodTexture();
+  const woodPair = createWoodTexturePair();
   const magicTex = createMagicCircleTexture('#38e4ff', '#fef08a');
 
-  // Materials (varied roughness & metalness across adjacent parts)
   const woodMat = new THREE.MeshStandardMaterial({
-    map: woodTex,
+    map: woodPair.map,
+    bumpMap: woodPair.bumpMap,
+    bumpScale: 0.04,
     color: 0xffffff,
-    roughness: 0.62,
-    metalness: 0.08,
+    roughness: 0.56,
+    metalness: 0.1,
   });
   const goldMat = new THREE.MeshStandardMaterial({
     color: WORLD_COLORS.BROOM_GOLD,
@@ -393,34 +545,38 @@ export function createPlayerWitchModel(): PlayerModelRig {
   const runeRingMat = new THREE.MeshStandardMaterial({
     color: WORLD_COLORS.BROOM_RUNE,
     emissive: new THREE.Color(WORLD_COLORS.BROOM_RUNE),
-    emissiveIntensity: 1.6,
-    roughness: 0.2,
-    metalness: 0.4,
+    emissiveIntensity: 2.2,
+    roughness: 0.18,
+    metalness: 0.35,
+    toneMapped: false,
   });
   const runeDiscMat = new THREE.MeshBasicMaterial({
     map: magicTex,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.78,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
   const thrusterMaterial = new THREE.MeshBasicMaterial({
     color: 0x38e4ff,
     transparent: true,
-    opacity: 0.75,
+    opacity: 0.82,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    toneMapped: false,
   });
   const staffOrbMaterial = new THREE.MeshStandardMaterial({
     color: WORLD_COLORS.STAFF_ORB,
     emissive: new THREE.Color(WORLD_COLORS.STAFF_ORB),
-    emissiveIntensity: 1.4,
+    emissiveIntensity: 2.1,
     roughness: 0.12,
     metalness: 0.1,
+    toneMapped: false,
   });
 
-  // 1. Broomstick Shaft (primary silhouette along Z, nose at -Z)
+  // 1. Broomstick Shaft
   const shaftGeo = new THREE.CylinderGeometry(0.058, 0.072, 3.3, 12);
   shaftGeo.rotateX(Math.PI / 2);
   const shaft = new THREE.Mesh(shaftGeo, woodMat);
@@ -428,14 +584,12 @@ export function createPlayerWitchModel(): PlayerModelRig {
   shaft.castShadow = true;
   bankGroup.add(shaft);
 
-  // Brass Nose Finial
   const noseGeo = new THREE.ConeGeometry(0.082, 0.34, 12);
   noseGeo.rotateX(-Math.PI / 2);
   const nose = new THREE.Mesh(noseGeo, goldMat);
   nose.position.set(0, -0.18, -1.62);
   bankGroup.add(nose);
 
-  // Brass Collar Bands
   const bandGeo = new THREE.TorusGeometry(0.092, 0.022, 8, 16);
   const frontBand = new THREE.Mesh(bandGeo, goldMat);
   frontBand.position.set(0, -0.18, -1.25);
@@ -445,7 +599,6 @@ export function createPlayerWitchModel(): PlayerModelRig {
   rearBand.position.set(0, -0.18, 1.02);
   bankGroup.add(rearBand);
 
-  // Swept Arcane Winglets (ExtrudeGeometry with bevel)
   const wingShape = new THREE.Shape();
   wingShape.moveTo(0, 0);
   wingShape.lineTo(0.48, 0.18);
@@ -470,7 +623,6 @@ export function createPlayerWitchModel(): PlayerModelRig {
   leftWing.rotation.set(0.2, 0.35, 0.15);
   bankGroup.add(leftWing);
 
-  // Glowing Arcane Rune Ring + Magic Circle Disc around broom neck
   const runeRingGeo = new THREE.TorusGeometry(0.32, 0.022, 8, 28);
   const runeRing = new THREE.Mesh(runeRingGeo, runeRingMat);
   runeRing.position.set(0, -0.18, 0.96);
@@ -481,7 +633,6 @@ export function createPlayerWitchModel(): PlayerModelRig {
   runeDisc.position.set(0, -0.18, 0.96);
   bankGroup.add(runeDisc);
 
-  // Broom Bristle Tail (LatheGeometry sculpted tapered brush)
   const bristlePoints = [
     new THREE.Vector2(0.08, 0),
     new THREE.Vector2(0.26, 0.25),
@@ -497,7 +648,6 @@ export function createPlayerWitchModel(): PlayerModelRig {
   bristles.castShadow = true;
   bankGroup.add(bristles);
 
-  // Aether Thruster Core Cone behind bristles (scales with speed/boost)
   const thrusterGeo = new THREE.ConeGeometry(0.24, 1.45, 12, 1, true);
   thrusterGeo.rotateX(Math.PI / 2);
   const thrusterCore = new THREE.Mesh(thrusterGeo, thrusterMaterial);
@@ -505,40 +655,35 @@ export function createPlayerWitchModel(): PlayerModelRig {
   bankGroup.add(thrusterCore);
 
   // 2. Witch Rider Silhouette
-  // Lower Tunic & Seated Skirt
   const torsoGeo = new THREE.CylinderGeometry(0.18, 0.34, 0.72, 12);
   const torso = new THREE.Mesh(torsoGeo, cloakMat);
   torso.position.set(0, 0.24, -0.05);
-  torso.rotation.x = 0.24; // Slight aerodynamic forward lean
+  torso.rotation.x = 0.24;
   torso.castShadow = true;
   bankGroup.add(torso);
 
-  // Sash Belt
   const sashGeo = new THREE.TorusGeometry(0.23, 0.036, 8, 16);
   sashGeo.rotateX(Math.PI / 2 + 0.24);
   const sash = new THREE.Mesh(sashGeo, goldMat);
   sash.position.set(0, 0.2, -0.04);
   bankGroup.add(sash);
 
-  // Shoulder Mantle
   const mantleGeo = new THREE.ConeGeometry(0.38, 0.32, 12);
   const mantle = new THREE.Mesh(mantleGeo, liningMat);
   mantle.position.set(0, 0.56, -0.14);
   mantle.rotation.x = 0.22;
   bankGroup.add(mantle);
 
-  // Articulated Flowing Cloak (pivoted at shoulders so it streams back with flight speed)
   const cloakPivot = new THREE.Group();
   cloakPivot.position.set(0, 0.56, 0.04);
   bankGroup.add(cloakPivot);
 
   const cloakGeo = new THREE.PlaneGeometry(0.76, 1.28, 4, 6);
-  // Subtle flare toward bottom of cloak
   const posAttr = cloakGeo.attributes.position;
   for (let i = 0; i < posAttr.count; i++) {
     const py = posAttr.getY(i);
     const px = posAttr.getX(i);
-    const t = (0.64 - py) / 1.28; // 0 at top, 1 at hem
+    const t = (0.64 - py) / 1.28;
     posAttr.setX(i, px * (0.65 + t * 0.65));
     posAttr.setZ(i, Math.sin(t * Math.PI) * 0.14);
   }
@@ -549,7 +694,6 @@ export function createPlayerWitchModel(): PlayerModelRig {
   cloakMesh.castShadow = true;
   cloakPivot.add(cloakMesh);
 
-  // Head + Silver Hair Silhouette
   const headGeo = new THREE.SphereGeometry(0.17, 14, 12);
   const head = new THREE.Mesh(headGeo, skinMat);
   head.position.set(0, 0.77, -0.2);
@@ -561,7 +705,6 @@ export function createPlayerWitchModel(): PlayerModelRig {
   hair.rotation.x = -0.35;
   bankGroup.add(hair);
 
-  // Iconic Pointed Witch Hat (Composite: wide brim + tilted cone + gold band)
   const hatGroup = new THREE.Group();
   hatGroup.position.set(0, 0.89, -0.2);
   hatGroup.rotation.set(-0.18, 0, 0.05);
@@ -584,7 +727,6 @@ export function createPlayerWitchModel(): PlayerModelRig {
   hatCone.castShadow = true;
   hatGroup.add(hatCone);
 
-  // 3. Arcane Casting Staff (mounted along right side of rider)
   const staffGroup = new THREE.Group();
   staffGroup.position.set(0.36, 0.32, -0.42);
   staffGroup.rotation.set(Math.PI / 2 - 0.14, 0, -0.08);
@@ -622,7 +764,7 @@ export function createPlayerWitchModel(): PlayerModelRig {
 export interface BarrierRig {
   group: THREE.Group;
   shellMesh: THREE.Mesh;
-  shellMaterial: THREE.MeshBasicMaterial;
+  shellMaterial: THREE.ShaderMaterial;
   sealMesh: THREE.Mesh;
   sealMaterial: THREE.MeshBasicMaterial;
 }
@@ -631,21 +773,19 @@ export function createAegisBarrierRig(radius: number): BarrierRig {
   const group = new THREE.Group();
   group.visible = false;
 
-  const shellGeo = new THREE.IcosahedronGeometry(radius, 2);
-  const shellMaterial = new THREE.MeshBasicMaterial({
-    color: WORLD_COLORS.BARRIER_COLOR,
-    transparent: true,
-    opacity: 0.24,
-    wireframe: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
+  // Upgraded Fresnel + Hexagonal Honeycomb Energy Shield Shader
+  const shellGeo = new THREE.SphereGeometry(radius, 28, 20);
+  const shellMaterial = createEnergyShieldMaterial(
+    WORLD_COLORS.BARRIER_COLOR,
+    WORLD_COLORS.BARRIER_JUST_GUARD,
+    0.58,
+    10.0,
+  );
   const shellMesh = new THREE.Mesh(shellGeo, shellMaterial);
   group.add(shellMesh);
 
-  // Front arcane seal plate facing forward (-Z)
   const sealTex = createMagicCircleTexture('#38e4ff', '#fef08a');
-  const sealGeo = new THREE.PlaneGeometry(radius * 2.1, radius * 2.1);
+  const sealGeo = new THREE.PlaneGeometry(radius * 2.0, radius * 2.0);
   const sealMaterial = new THREE.MeshBasicMaterial({
     map: sealTex,
     transparent: true,
@@ -653,9 +793,10 @@ export function createAegisBarrierRig(radius: number): BarrierRig {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
   const sealMesh = new THREE.Mesh(sealGeo, sealMaterial);
-  sealMesh.position.set(0, 0, -radius * 0.85);
+  sealMesh.position.set(0, 0, -radius * 0.88);
   group.add(sealMesh);
 
   return { group, shellMesh, shellMaterial, sealMesh, sealMaterial };
@@ -670,13 +811,17 @@ export interface EnemyModelRig {
   hitFlashMaterials: THREE.MeshStandardMaterial[];
   baseEmissiveColors: number[];
   phase2Aura: THREE.Mesh | null;
+  phase2AuraMaterial: THREE.ShaderMaterial | null;
+  shieldMesh: THREE.Mesh | null;
+  shieldMaterial: THREE.ShaderMaterial | null;
+  solarWings: THREE.Group | null;
 }
 
 /**
- * Builds distinct composite 3D procedural silhouettes for Scout Witch, Sniper Mage, and Arc Witch Boss.
+ * Builds distinct composite 3D procedural silhouettes for Scout, Sniper, Blade, Warden, Arc Witch Boss, and Solaris Boss.
  * Forward faces -Z.
  */
-export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyModelRig {
+export function createEnemyModel(archetype: EnemyArchetype): EnemyModelRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
@@ -685,6 +830,10 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
   const hitFlashMaterials: THREE.MeshStandardMaterial[] = [];
   const baseEmissiveColors: number[] = [];
   let phase2Aura: THREE.Mesh | null = null;
+  let phase2AuraMaterial: THREE.ShaderMaterial | null = null;
+  let shieldMesh: THREE.Mesh | null = null;
+  let shieldMaterial: THREE.ShaderMaterial | null = null;
+  let solarWings: THREE.Group | null = null;
 
   const registerMat = (mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial => {
     hitFlashMaterials.push(mat);
@@ -711,38 +860,33 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
       new THREE.MeshStandardMaterial({
         color: WORLD_COLORS.SCOUT_ACCENT,
         emissive: new THREE.Color(WORLD_COLORS.SCOUT_ACCENT),
-        emissiveIntensity: 1.5,
+        emissiveIntensity: 2.0,
         roughness: 0.2,
         metalness: 0.3,
+        toneMapped: false,
       }),
     );
 
-    // Broom shaft
     const shaftGeo = new THREE.CylinderGeometry(0.08, 0.1, 4.2, 10);
     shaftGeo.rotateX(Math.PI / 2);
     const shaft = new THREE.Mesh(shaftGeo, darkMat);
     shaft.position.set(0, -0.35, 0.2);
     bodyGroup.add(shaft);
 
-    // Fiery crystal thruster bristles
     const tailGeo = new THREE.ConeGeometry(0.45, 1.5, 10);
     tailGeo.rotateX(Math.PI / 2);
     const tail = new THREE.Mesh(tailGeo, glowMat);
     tail.position.set(0, -0.35, 2.2);
     bodyGroup.add(tail);
 
-    // Swept crimson wings on broom
-    const finGeo = new THREE.BoxGeometry(2.1, 0.08, 0.55);
-    const fin = new THREE.Mesh(finGeo, robeMat);
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.55), robeMat);
     fin.position.set(0, -0.3, -0.6);
     bodyGroup.add(fin);
 
-    // Witch torso & cloak
     const torso = new THREE.Mesh(new THREE.ConeGeometry(0.75, 1.85, 10), robeMat);
     torso.position.set(0, 0.5, 0);
     bodyGroup.add(torso);
 
-    // Head + Pointed crimson hat
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 8), darkMat);
     head.position.set(0, 1.5, -0.1);
     bodyGroup.add(head);
@@ -756,7 +900,6 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
     hat.rotation.x = -0.22;
     bodyGroup.add(hat);
 
-    // Orbiting ember halo
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.06, 8, 20), glowMat);
     ring.position.set(0, 0.5, 0.9);
     bodyGroup.add(ring);
@@ -780,18 +923,17 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
       new THREE.MeshStandardMaterial({
         color: WORLD_COLORS.SNIPER_ACCENT,
         emissive: new THREE.Color(WORLD_COLORS.SNIPER_ACCENT),
-        emissiveIntensity: 1.7,
+        emissiveIntensity: 2.2,
         roughness: 0.15,
         metalness: 0.25,
+        toneMapped: false,
       }),
     );
 
-    // Levitating arcane disc platform
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.25, 0.35, 8), goldMat);
     disc.position.set(0, -1.25, 0);
     bodyGroup.add(disc);
 
-    // Tall hooded sniper robe
     const body = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.95, 2.4, 10), robeMat);
     body.position.set(0, 0.1, 0);
     bodyGroup.add(body);
@@ -800,14 +942,12 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
     hood.position.set(0, 1.65, 0);
     bodyGroup.add(hood);
 
-    // Long forward sniper lance-staff
     const rifleGeo = new THREE.CylinderGeometry(0.08, 0.11, 5.2, 8);
     rifleGeo.rotateX(Math.PI / 2);
     const rifle = new THREE.Mesh(rifleGeo, goldMat);
     rifle.position.set(0.65, 0.45, -1.6);
     bodyGroup.add(rifle);
 
-    // Rotating ruby scope rings along barrel
     const scopeRing1 = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.055, 8, 18), crimsonMat);
     scopeRing1.position.set(0.65, 0.45, -3.2);
     bodyGroup.add(scopeRing1);
@@ -817,6 +957,226 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
     scopeRing2.position.set(0, 0.3, 0.85);
     bodyGroup.add(scopeRing2);
     accentRings.push(scopeRing2);
+  } else if (archetype === 'BLADE') {
+    // Blade Witch: Sleek obsidian + emerald twin-lance melee interceptor
+    const obsidianMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.BLADE_ROBE,
+        roughness: 0.42,
+        metalness: 0.55,
+      }),
+    );
+    const emeraldMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.BLADE_ACCENT,
+        emissive: new THREE.Color(WORLD_COLORS.BLADE_ACCENT),
+        emissiveIntensity: 2.3,
+        roughness: 0.14,
+        metalness: 0.2,
+        toneMapped: false,
+      }),
+    );
+    const silverMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xcbd5e1,
+        roughness: 0.25,
+        metalness: 0.85,
+      }),
+    );
+
+    // Razor-sleek forward swept broom chassis
+    const hullGeo = new THREE.ConeGeometry(0.45, 4.6, 6);
+    hullGeo.rotateX(-Math.PI / 2);
+    const hull = new THREE.Mesh(hullGeo, obsidianMat);
+    hull.position.set(0, -0.35, -0.4);
+    bodyGroup.add(hull);
+
+    // Twin emerald energy lance blades flanking left and right
+    const bladeGeo = new THREE.ConeGeometry(0.24, 4.4, 4);
+    bladeGeo.rotateX(-Math.PI / 2);
+    const leftBlade = new THREE.Mesh(bladeGeo, emeraldMat);
+    leftBlade.position.set(-1.35, 0.1, -1.6);
+    leftBlade.rotation.z = 0.28;
+    bodyGroup.add(leftBlade);
+
+    const rightBlade = new THREE.Mesh(bladeGeo, emeraldMat);
+    rightBlade.position.set(1.35, 0.1, -1.6);
+    rightBlade.rotation.z = -0.28;
+    bodyGroup.add(rightBlade);
+
+    // Forward-leaning assassin torso & visor helm
+    const torso = new THREE.Mesh(new THREE.ConeGeometry(0.65, 1.9, 8), obsidianMat);
+    torso.position.set(0, 0.45, 0.1);
+    torso.rotation.x = 0.35;
+    bodyGroup.add(torso);
+
+    const helm = new THREE.Mesh(new THREE.OctahedronGeometry(0.44, 0), silverMat);
+    helm.position.set(0, 1.38, -0.35);
+    bodyGroup.add(helm);
+
+    const crest = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.25, 6), emeraldMat);
+    crest.position.set(0, 1.9, 0.2);
+    crest.rotation.x = -0.75;
+    bodyGroup.add(crest);
+
+    // High-speed emerald booster halo
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.065, 8, 22), emeraldMat);
+    ring.position.set(0, 0.25, 1.15);
+    bodyGroup.add(ring);
+    accentRings.push(ring);
+  } else if (archetype === 'WARDEN') {
+    // Aegis Warden: Platinum armored sentinel + floating translucent hexagonal magic greatshield
+    const platinumMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.WARDEN_ROBE,
+        roughness: 0.35,
+        metalness: 0.65,
+      }),
+    );
+    const navyMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x1e3a5f,
+        roughness: 0.55,
+        metalness: 0.25,
+      }),
+    );
+    const azureGlow = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.WARDEN_SHIELD,
+        emissive: new THREE.Color(WORLD_COLORS.WARDEN_SHIELD),
+        emissiveIntensity: 2.0,
+        roughness: 0.15,
+        metalness: 0.3,
+        toneMapped: false,
+      }),
+    );
+
+    // Heavy levitating bastion plinth
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 1.3, 0.55, 6), navyMat);
+    base.position.set(0, -1.35, 0);
+    bodyGroup.add(base);
+
+    // Armored sentinel torso & pauldrons
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 1.25, 2.5, 8), platinumMat);
+    torso.position.set(0, 0.15, 0.2);
+    bodyGroup.add(torso);
+
+    const leftPauldron = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), platinumMat);
+    leftPauldron.position.set(-1.15, 1.05, 0.15);
+    bodyGroup.add(leftPauldron);
+
+    const rightPauldron = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), platinumMat);
+    rightPauldron.position.set(1.15, 1.05, 0.15);
+    bodyGroup.add(rightPauldron);
+
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.58, 0.72, 6), platinumMat);
+    crown.position.set(0, 1.75, 0.1);
+    bodyGroup.add(crown);
+
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(1.65, 0.08, 8, 24), azureGlow);
+    halo.position.set(0, 0.6, 1.15);
+    bodyGroup.add(halo);
+    accentRings.push(halo);
+
+    // Floating Translucent Hexagonal Magic Greatshield facing forward (-Z)
+    const shieldGeo = new THREE.CylinderGeometry(2.65, 2.65, 0.18, 6);
+    shieldGeo.rotateX(Math.PI / 2);
+    shieldMaterial = createEnergyShieldMaterial(WORLD_COLORS.WARDEN_SHIELD, 0xfef08a, 0.78, 7.0);
+    shieldMesh = new THREE.Mesh(shieldGeo, shieldMaterial);
+    shieldMesh.position.set(0, 0.35, -2.55);
+    bodyGroup.add(shieldMesh);
+  } else if (archetype === 'BOSS_SOLARIS') {
+    // 2nd Boss: SOLARIS (Sun Seraph Witch) — white-silver & gold regalia, 6 light wings, dual solar rings
+    const robeMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.SOLARIS_ROBE,
+        roughness: 0.36,
+        metalness: 0.35,
+      }),
+    );
+    const goldMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.SOLARIS_GOLD,
+        roughness: 0.18,
+        metalness: 0.92,
+      }),
+    );
+    const flareMat = registerMat(
+      new THREE.MeshStandardMaterial({
+        color: WORLD_COLORS.SOLARIS_FLARE,
+        emissive: new THREE.Color(WORLD_COLORS.SOLARIS_GOLD),
+        emissiveIntensity: 2.4,
+        roughness: 0.12,
+        metalness: 0.2,
+        toneMapped: false,
+      }),
+    );
+
+    const gown = new THREE.Mesh(new THREE.ConeGeometry(1.9, 4.6, 12), robeMat);
+    gown.position.set(0, -0.4, 0);
+    bodyGroup.add(gown);
+
+    const breastplate = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.25, 1.6, 10), goldMat);
+    breastplate.position.set(0, 1.1, 0);
+    bodyGroup.add(breastplate);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.52, 12, 10), robeMat);
+    head.position.set(0, 2.28, 0);
+    bodyGroup.add(head);
+
+    // Radiant Sun Diadem Crown
+    const diadem = new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.1, 8, 20), goldMat);
+    diadem.rotation.x = Math.PI / 2;
+    diadem.position.set(0, 2.7, 0);
+    bodyGroup.add(diadem);
+
+    for (let s = 0; s < 6; s++) {
+      const a = (s / 6) * Math.PI * 2;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.14, 1.05, 5), flareMat);
+      spike.position.set(Math.cos(a) * 0.85, 3.15, Math.sin(a) * 0.85);
+      spike.rotation.z = -Math.cos(a) * 0.32;
+      spike.rotation.x = Math.sin(a) * 0.32;
+      bodyGroup.add(spike);
+    }
+
+    // 6 Luminous Seraph Light Wings (OctahedronGeometry)
+    solarWings = new THREE.Group();
+    solarWings.position.set(0, 1.2, 0.9);
+    bodyGroup.add(solarWings);
+    const wingGeo = new THREE.OctahedronGeometry(1.0, 0);
+    wingGeo.scale(3.1, 0.52, 0.24);
+    const wingElevations = [1.5, 0.1, -1.25];
+    const wingTilts = [0.48, 0.05, -0.42];
+    for (let pair = 0; pair < 3; pair++) {
+      const lw = new THREE.Mesh(wingGeo, flareMat);
+      lw.position.set(-3.1 - pair * 0.25, wingElevations[pair], pair * 0.25);
+      lw.rotation.z = wingTilts[pair];
+      solarWings.add(lw);
+
+      const rw = new THREE.Mesh(wingGeo, flareMat);
+      rw.position.set(3.1 + pair * 0.25, wingElevations[pair], pair * 0.25);
+      rw.rotation.z = -wingTilts[pair];
+      solarWings.add(rw);
+    }
+
+    // Dual Golden Solar Halo Rings
+    const solarHalo1 = new THREE.Mesh(new THREE.TorusGeometry(3.4, 0.12, 8, 32), goldMat);
+    solarHalo1.position.set(0, 1.1, 1.6);
+    bodyGroup.add(solarHalo1);
+    accentRings.push(solarHalo1);
+
+    const solarHalo2 = new THREE.Mesh(new THREE.TorusGeometry(4.5, 0.14, 8, 36), flareMat);
+    solarHalo2.position.set(0, 1.1, 1.9);
+    bodyGroup.add(solarHalo2);
+    accentRings.push(solarHalo2);
+
+    // Phase 2 Incandescent Solar Flare Aura (Fresnel Hex Energy Shield Shader)
+    const auraDomeGeo = new THREE.SphereGeometry(5.0, 24, 18);
+    phase2AuraMaterial = createEnergyShieldMaterial(WORLD_COLORS.SOLARIS_FLARE, 0xfef08a, 0.62, 11.0);
+    phase2Aura = new THREE.Mesh(auraDomeGeo, phase2AuraMaterial);
+    phase2Aura.position.set(0, 0.8, 0);
+    phase2Aura.visible = false;
+    bodyGroup.add(phase2Aura);
   } else {
     // BOSS: Arc Witch (Grand Sovereign Witch)
     const robeMat = registerMat(
@@ -837,13 +1197,13 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
       new THREE.MeshStandardMaterial({
         color: WORLD_COLORS.BOSS_AURA,
         emissive: new THREE.Color(0xa855f7),
-        emissiveIntensity: 1.8,
+        emissiveIntensity: 2.2,
         roughness: 0.15,
         metalness: 0.3,
+        toneMapped: false,
       }),
     );
 
-    // Regal gown & mantle
     const gown = new THREE.Mesh(new THREE.ConeGeometry(1.75, 4.2, 12), robeMat);
     gown.position.set(0, -0.35, 0);
     bodyGroup.add(gown);
@@ -853,7 +1213,6 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
     collar.position.set(0, 1.35, 0);
     bodyGroup.add(collar);
 
-    // Grand crowned witch hat
     const brim = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 2.05, 0.14, 20), robeMat);
     brim.position.set(0, 2.35, 0);
     bodyGroup.add(brim);
@@ -867,7 +1226,6 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
     hatSpire.rotation.x = -0.18;
     bodyGroup.add(hatSpire);
 
-    // Crystalline arcane twin wings
     const wingGeo = new THREE.OctahedronGeometry(1.0, 0);
     wingGeo.scale(2.6, 0.55, 0.28);
     const leftWing = new THREE.Mesh(wingGeo, auraMat);
@@ -880,9 +1238,7 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
     rightWing.rotation.z = -0.32;
     bodyGroup.add(rightWing);
 
-    // Grand Star Scepter
-    const staffGeo = new THREE.CylinderGeometry(0.11, 0.14, 6.2, 10);
-    const staff = new THREE.Mesh(staffGeo, goldMat);
+    const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 6.2, 10), goldMat);
     staff.position.set(1.5, 0.8, -1.0);
     staff.rotation.x = 0.45;
     bodyGroup.add(staff);
@@ -891,7 +1247,6 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
     staffGem.position.set(1.5, 3.6, -2.3);
     bodyGroup.add(staffGem);
 
-    // 3 Counter-rotating dorsal arcane halo rings
     const ringRadii = [2.6, 3.4, 4.1];
     for (let i = 0; i < ringRadii.length; i++) {
       const rMesh = new THREE.Mesh(
@@ -903,40 +1258,45 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
       accentRings.push(rMesh);
     }
 
-    // Phase 2 awakened crimson-violet aura dome (toggled when HP <= 50%)
-    const auraDomeGeo = new THREE.IcosahedronGeometry(4.4, 1);
-    const auraDomeMat = new THREE.MeshBasicMaterial({
-      color: 0xe879f9,
-      transparent: true,
-      opacity: 0.24,
-      wireframe: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    phase2Aura = new THREE.Mesh(auraDomeGeo, auraDomeMat);
+    // Phase 2 Fresnel Hex Energy Shield Dome (replaces wireframe)
+    const auraDomeGeo = new THREE.SphereGeometry(4.5, 24, 18);
+    phase2AuraMaterial = createEnergyShieldMaterial(0xe879f9, 0xfef08a, 0.56, 10.0);
+    phase2Aura = new THREE.Mesh(auraDomeGeo, phase2AuraMaterial);
     phase2Aura.position.set(0, 0.6, 0);
     phase2Aura.visible = false;
     bodyGroup.add(phase2Aura);
   }
 
   // Forward Attack Telegraph Magic Circle (hidden until TELEGRAPH state)
+  const isBoss = archetype === 'BOSS' || archetype === 'BOSS_SOLARIS';
   const circlePrimary =
-    archetype === 'BOSS' ? '#e879f9' : archetype === 'SNIPER' ? '#f43f5e' : '#fb923c';
+    archetype === 'BOSS_SOLARIS'
+      ? '#fbbf24'
+      : archetype === 'BOSS'
+        ? '#e879f9'
+        : archetype === 'SNIPER'
+          ? '#f43f5e'
+          : archetype === 'BLADE'
+            ? '#34d399'
+            : archetype === 'WARDEN'
+              ? '#60a5fa'
+              : '#fb923c';
   const circleTex = createMagicCircleTexture(circlePrimary, '#fef08a');
   const telegraphMaterial = new THREE.MeshBasicMaterial({
     map: circleTex,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
-  const circleSize = archetype === 'BOSS' ? 9.5 : 4.2;
+  const circleSize = isBoss ? 9.8 : 4.4;
   const telegraphCircle = new THREE.Mesh(
     new THREE.PlaneGeometry(circleSize, circleSize),
     telegraphMaterial,
   );
-  telegraphCircle.position.set(0, 0.4, archetype === 'BOSS' ? -4.8 : -3.0);
+  telegraphCircle.position.set(0, 0.4, isBoss ? -5.0 : -3.2);
   telegraphCircle.visible = false;
   root.add(telegraphCircle);
 
@@ -949,6 +1309,10 @@ export function createEnemyModel(archetype: 'SCOUT' | 'SNIPER' | 'BOSS'): EnemyM
     hitFlashMaterials,
     baseEmissiveColors,
     phase2Aura,
+    phase2AuraMaterial,
+    shieldMesh,
+    shieldMaterial,
+    solarWings,
   };
 }
 
@@ -961,7 +1325,12 @@ export function disposeObjectHierarchy(root: THREE.Object3D): void {
   const textures = new Set<THREE.Texture>();
 
   root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh || obj instanceof THREE.Line) {
+    if (
+      obj instanceof THREE.Mesh ||
+      obj instanceof THREE.InstancedMesh ||
+      obj instanceof THREE.Line ||
+      obj instanceof THREE.Points
+    ) {
       if (obj.geometry) {
         geometries.add(obj.geometry);
       }

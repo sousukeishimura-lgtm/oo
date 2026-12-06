@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ARENA_CONFIG,
+  DEFAULT_LOADOUT,
   FLIGHT_CONFIG,
   MAGIC_CONFIG,
   RESOURCE_CONFIG,
@@ -14,7 +15,9 @@ import type {
   GameRecords,
   GameSettings,
   HudSnapshot,
+  PlayerLoadout,
   QualityPreset,
+  SkyTheme,
 } from './types/game';
 import { HUD } from './ui/HUD';
 import { PauseSettingsModal } from './ui/PauseSettingsModal';
@@ -52,6 +55,9 @@ const INITIAL_HUD: HudSnapshot = {
   boundaryWarning: false,
   boundaryProximity: 0,
   pointerLocked: false,
+  activeInputDevice: 'KEYBOARD_MOUSE',
+  gamepadConnected: false,
+  loadout: { ...DEFAULT_LOADOUT },
   speedLineIntensity: 0,
   webglContextLost: false,
   boltCooldown: 0,
@@ -67,6 +73,7 @@ const INITIAL_HUD: HudSnapshot = {
   justGuardBannerTimer: 0,
   damageFlashTimer: 0,
   bossWarningTimer: 0,
+  bossWarningName: 'ARC WITCH',
   reticleSpread: 0,
   hardLockEnemyId: null,
   softLockEnemyId: null,
@@ -137,7 +144,13 @@ export default function App() {
 
   const handleUpdateSettings = useCallback((partial: Partial<GameSettings>) => {
     setSettings((prev) => {
-      const next = { ...prev, ...partial };
+      const next: GameSettings = {
+        ...prev,
+        ...partial,
+        loadout: partial.loadout
+          ? { ...prev.loadout, ...partial.loadout }
+          : prev.loadout,
+      };
       saveSettings(next);
       engineRef.current?.updateSettings(partial);
       return next;
@@ -158,6 +171,23 @@ export default function App() {
     [handleUpdateSettings],
   );
 
+  const handleUpdateSkyTheme = useCallback(
+    (skyTheme: SkyTheme) => {
+      handleUpdateSettings({ skyTheme });
+    },
+    [handleUpdateSettings],
+  );
+
+  const handleUpdateLoadout = useCallback((partial: Partial<PlayerLoadout>) => {
+    setSettings((prev) => {
+      const nextLoadout: PlayerLoadout = { ...prev.loadout, ...partial };
+      const next: GameSettings = { ...prev, loadout: nextLoadout };
+      saveSettings(next);
+      engineRef.current?.updateSettings({ loadout: nextLoadout });
+      return next;
+    });
+  }, []);
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-slate-950">
       {/* Isolated WebGL Canvas Host (never re-mounted on HUD state changes) */}
@@ -172,9 +202,13 @@ export default function App() {
         <TitleScreen
           settings={settings}
           record={records[settings.difficulty]}
+          activeInputDevice={hud.activeInputDevice}
+          gamepadConnected={hud.gamepadConnected}
           onStart={handleStart}
           onUpdateQuality={handleUpdateQuality}
           onUpdateDifficulty={handleUpdateDifficulty}
+          onUpdateSkyTheme={handleUpdateSkyTheme}
+          onUpdateLoadout={handleUpdateLoadout}
         />
       )}
 
@@ -194,6 +228,7 @@ export default function App() {
       {hud.gameState === 'PAUSED' && (
         <PauseSettingsModal
           settings={settings}
+          gamepadConnected={hud.gamepadConnected}
           onResume={handleResume}
           onRestart={handleRestart}
           onReturnTitle={handleReturnTitle}

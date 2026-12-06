@@ -70,10 +70,11 @@ export class BroomTrail {
     this.material = new THREE.MeshBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.9,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      toneMapped: false,
     });
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
@@ -110,7 +111,6 @@ export class BroomTrail {
       return;
     }
 
-    // Shift history back by 1 slot and insert newest broom tail position at index 0
     for (let i = TRAIL_POINTS - 1; i > 0; i--) {
       this.histX[i] = this.histX[i - 1];
       this.histY[i] = this.histY[i - 1];
@@ -120,11 +120,9 @@ export class BroomTrail {
     this.histY[0] = tailPos.y;
     this.histZ[0] = tailPos.z;
 
-    // Smooth color blend: Cyan (#38e4ff) -> Gold (#fbbf24) when boosting
     this.boostBlend = expDamp(this.boostBlend, isBoosted ? 1 : 0, 8, dt);
     this.activeColor.copy(this.cyanColor).lerp(this.goldColor, this.boostBlend);
 
-    // Fade out naturally when hovering near rest
     const targetOpacity = speed <= 4 ? 0 : clamp((speed - 4) / 28, 0, 1);
     this.opacityFactor = expDamp(this.opacityFactor, targetOpacity, 7, dt);
 
@@ -135,12 +133,14 @@ export class BroomTrail {
     this.mesh.visible = true;
 
     const isLow = this.quality === 'LOW';
-    const baseHalfWidth = (isLow ? 0.24 : 0.42) * (1 + this.boostBlend * 0.42);
-    this.material.opacity = (isLow ? 0.55 : 0.88) * this.opacityFactor;
+    const baseHalfWidth = (isLow ? 0.24 : 0.44) * (1 + this.boostBlend * 0.44);
+    this.material.opacity = (isLow ? 0.6 : 0.92) * this.opacityFactor;
 
-    const r = this.activeColor.r;
-    const g = this.activeColor.g;
-    const b = this.activeColor.b;
+    // Slight HDR luminance lift at head so selective Bloom catches broom exhaust
+    const lum = 1.25 + this.boostBlend * 0.4;
+    const r = this.activeColor.r * lum;
+    const g = this.activeColor.g * lum;
+    const b = this.activeColor.b * lum;
 
     for (let i = 0; i < TRAIL_POINTS; i++) {
       this.currPt.set(this.histX[i], this.histY[i], this.histZ[i]);
@@ -154,17 +154,15 @@ export class BroomTrail {
       }
       safeNormalize(this.tangent);
 
-      // Camera-facing billboard side axis = normalize(tangent x toCamera)
       this.toCam.copy(cameraPos).sub(this.currPt);
       safeNormalize(this.toCam);
       this.side.crossVectors(this.tangent, this.toCam);
       safeNormalize(this.side);
 
-      const t = i / TRAIL_SEGMENTS; // 0 at broom tip, 1 at trailing tail
+      const t = i / TRAIL_SEGMENTS;
       const taper = (1 - t) * (1 - t * 0.35);
       const halfW = baseHalfWidth * taper;
 
-      // Left & right ribbon edge vertices
       const vBase = i * 6;
       this.positions[vBase] = this.currPt.x - this.side.x * halfW;
       this.positions[vBase + 1] = this.currPt.y - this.side.y * halfW;
@@ -174,7 +172,6 @@ export class BroomTrail {
       this.positions[vBase + 4] = this.currPt.y + this.side.y * halfW;
       this.positions[vBase + 5] = this.currPt.z + this.side.z * halfW;
 
-      // Additive vertex color fade from head (bright) to tail (0)
       const intensity = (1 - t) * (1 - t);
       this.colors[vBase] = r * intensity;
       this.colors[vBase + 1] = g * intensity;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DEFAULT_SETTINGS } from './constants';
+import { DEFAULT_LOADOUT, DEFAULT_SETTINGS } from './constants';
 import {
   SETTINGS_STORAGE_KEY,
   type StorageLike,
@@ -22,7 +22,7 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
 }
 
 describe('settingsStorage', () => {
-  it('saves and restores all GameSettings fields including bgmVolume accurately', () => {
+  it('saves and restores all GameSettings fields including skyTheme, loadout, and gamepad settings', () => {
     const storage = createMemoryStorage();
     const saved = saveSettings(
       {
@@ -32,6 +32,11 @@ describe('settingsStorage', () => {
         bgmVolume: 0.72,
         quality: 'LOW',
         difficulty: 'HARD',
+        skyTheme: 'STARLIT_NIGHT',
+        loadout: { primary: 'SPREAD', heavy: 'METEOR', mobility: 'BLINK' },
+        gamepadSensitivity: 1.8,
+        gamepadDeadzone: 0.22,
+        gamepadVibration: false,
       },
       storage,
     );
@@ -46,10 +51,15 @@ describe('settingsStorage', () => {
       bgmVolume: 0.72,
       quality: 'LOW',
       difficulty: 'HARD',
+      skyTheme: 'STARLIT_NIGHT',
+      loadout: { primary: 'SPREAD', heavy: 'METEOR', mobility: 'BLINK' },
+      gamepadSensitivity: 1.8,
+      gamepadDeadzone: 0.22,
+      gamepadVibration: false,
     });
   });
 
-  it('migrates legacy saved settings missing bgmVolume cleanly to default 0.55', () => {
+  it('migrates legacy saved settings missing skyTheme, loadout, bgmVolume, and gamepad fields cleanly', () => {
     const storage = createMemoryStorage();
     storage.setItem(
       SETTINGS_STORAGE_KEY,
@@ -69,10 +79,15 @@ describe('settingsStorage', () => {
       bgmVolume: DEFAULT_SETTINGS.bgmVolume,
       quality: 'HIGH',
       difficulty: 'HARD',
+      skyTheme: DEFAULT_SETTINGS.skyTheme,
+      loadout: DEFAULT_LOADOUT,
+      gamepadSensitivity: DEFAULT_SETTINGS.gamepadSensitivity,
+      gamepadDeadzone: DEFAULT_SETTINGS.gamepadDeadzone,
+      gamepadVibration: DEFAULT_SETTINGS.gamepadVibration,
     });
   });
 
-  it('clamps out-of-range values and falls back on NaN or invalid enums', () => {
+  it('clamps out-of-range values and falls back on NaN or invalid enums including skyTheme and loadout', () => {
     const storage = createMemoryStorage();
     storage.setItem(
       SETTINGS_STORAGE_KEY,
@@ -83,6 +98,11 @@ describe('settingsStorage', () => {
         bgmVolume: 4.5,
         quality: 'ULTRA',
         difficulty: 'NIGHTMARE',
+        skyTheme: 'BLOOD_MOON',
+        loadout: { primary: 'LASER', heavy: 'METEOR', mobility: 123 },
+        gamepadSensitivity: 0.05,
+        gamepadDeadzone: 0.9,
+        gamepadVibration: 'on',
       }),
     );
     const loaded = loadSavedSettings(storage);
@@ -93,6 +113,11 @@ describe('settingsStorage', () => {
       bgmVolume: 1,
       quality: DEFAULT_SETTINGS.quality,
       difficulty: DEFAULT_SETTINGS.difficulty,
+      skyTheme: DEFAULT_SETTINGS.skyTheme,
+      loadout: { primary: 'BOLT', heavy: 'METEOR', mobility: 'ROLL' },
+      gamepadSensitivity: 0.4,
+      gamepadDeadzone: 0.35,
+      gamepadVibration: DEFAULT_SETTINGS.gamepadVibration,
     });
   });
 

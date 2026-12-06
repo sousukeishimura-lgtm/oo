@@ -24,6 +24,11 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
   const hdgInt = Math.round(hud.headingDeg) % 360;
   const pitchInt = Math.round(hud.pitchDeg);
 
+  const isPad = hud.activeInputDevice === 'GAMEPAD';
+  const isSpread = hud.loadout.primary === 'SPREAD';
+  const isMeteor = hud.loadout.heavy === 'METEOR';
+  const isBlink = hud.loadout.mobility === 'BLINK';
+
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
   const mpPct = Math.max(0, Math.min(100, (hud.mp / hud.maxMp) * 100));
   const stPct = Math.max(0, Math.min(100, (hud.stamina / hud.maxStamina) * 100));
@@ -34,16 +39,23 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
 
   const reticleSpread =
     (hud.isRolling ? 12 : hud.isBoosting ? 7 : 0) + hud.reticleSpread * 9;
-  const rollReady =
-    hud.rollCooldownRemaining <= 0.01 &&
-    hud.stamina >= FLIGHT_CONFIG.ROLL_STAMINA_COST;
 
-  const boltReady =
-    hud.boltCooldown <= 0.01 && hud.mp >= MAGIC_CONFIG.BOLT_MP_COST;
+  const primaryMpCost = isSpread
+    ? MAGIC_CONFIG.SPREAD_MP_COST
+    : MAGIC_CONFIG.BOLT_MP_COST;
+  const heavyMpCost = isMeteor
+    ? MAGIC_CONFIG.METEOR_MP_COST
+    : MAGIC_CONFIG.LANCE_MP_COST;
+  const mobilityStCost = isBlink
+    ? FLIGHT_CONFIG.BLINK_STAMINA_COST
+    : FLIGHT_CONFIG.ROLL_STAMINA_COST;
+
+  const rollReady =
+    hud.rollCooldownRemaining <= 0.01 && hud.stamina >= mobilityStCost;
+  const primaryReady = hud.boltCooldown <= 0.01 && hud.mp >= primaryMpCost;
   const homingReady =
     hud.homingCooldown <= 0.01 && hud.mp >= MAGIC_CONFIG.HOMING_MP_COST;
-  const lanceReady =
-    hud.lanceCooldown <= 0.01 && hud.mp >= MAGIC_CONFIG.LANCE_MP_COST;
+  const heavyReady = hud.lanceCooldown <= 0.01 && hud.mp >= heavyMpCost;
   const barrierReady =
     hud.barrierActive ||
     (hud.barrierCooldown <= 0.01 &&
@@ -51,6 +63,8 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
 
   const chargeCirc = 2 * Math.PI * 26;
   const chargeDashOffset = chargeCirc * (1 - hud.lanceChargeProgress);
+
+  const isSolarisBoss = hud.bossInfo?.archetype === 'BOSS_SOLARIS';
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
@@ -140,17 +154,33 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
           </span>
         </div>
 
-        {/* Boss HP Bar (Wave 4) */}
+        {/* Boss HP Bar (Wave 4 — Arc Witch in NORMAL / Solaris in HARD) */}
         {hud.bossInfo && (
           <div
-            className="w-[380px] max-w-[82vw] px-4 py-2 border border-fuchsia-300/55"
-            style={{ backgroundColor: 'rgba(18, 12, 36, 0.86)' }}
+            className={`w-[380px] max-w-[82vw] px-4 py-2 border ${
+              isSolarisBoss ? 'border-amber-300/75' : 'border-fuchsia-300/55'
+            }`}
+            style={{
+              backgroundColor: isSolarisBoss
+                ? 'rgba(34, 18, 10, 0.88)'
+                : 'rgba(18, 12, 36, 0.86)',
+            }}
           >
             <div className="flex items-center justify-between text-[11px] font-bold tracking-[0.2em] uppercase">
-              <span className="text-fuchsia-200 flex items-center gap-2">
+              <span
+                className={`flex items-center gap-2 ${
+                  isSolarisBoss ? 'text-amber-200' : 'text-fuchsia-200'
+                }`}
+              >
                 <span>{hud.bossInfo.name}</span>
                 {hud.bossInfo.phase === 2 && (
-                  <span className="px-1.5 py-0.5 text-[9px] bg-fuchsia-500/30 border border-fuchsia-300/60 text-fuchsia-100">
+                  <span
+                    className={`px-1.5 py-0.5 text-[9px] border ${
+                      isSolarisBoss
+                        ? 'bg-orange-500/30 border-amber-300/75 text-amber-100'
+                        : 'bg-fuchsia-500/30 border-fuchsia-300/60 text-fuchsia-100'
+                    }`}
+                  >
                     PHASE II
                   </span>
                 )}
@@ -164,13 +194,20 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
                 {Math.round(hud.bossInfo.hp)} / {hud.bossInfo.maxHp}
               </span>
             </div>
-            <div className="mt-1.5 h-2.5 bg-slate-950/95 border border-fuchsia-400/35 overflow-hidden">
+            <div
+              className={`mt-1.5 h-2.5 bg-slate-950/95 border overflow-hidden ${
+                isSolarisBoss ? 'border-amber-400/45' : 'border-fuchsia-400/35'
+              }`}
+            >
               <div
                 className="h-full origin-left"
                 style={{
                   transform: `scaleX(${Math.max(0, Math.min(1, hud.bossInfo.hp / hud.bossInfo.maxHp))})`,
-                  background:
-                    hud.bossInfo.phase === 2
+                  background: isSolarisBoss
+                    ? hud.bossInfo.phase === 2
+                      ? 'linear-gradient(90deg, #f59e0b 0%, #ef4444 100%)'
+                      : 'linear-gradient(90deg, #fbbf24 0%, #f97316 100%)'
+                    : hud.bossInfo.phase === 2
                       ? 'linear-gradient(90deg, #c026d3 0%, #f43f5e 100%)'
                       : 'linear-gradient(90deg, #a855f7 0%, #e879f9 100%)',
                 }}
@@ -198,7 +235,7 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
                 HIGH-ENERGY ARCANE SIGNATURE DETECTED
               </div>
               <div className="mt-0.5 text-sm md:text-base font-extrabold tracking-[0.18em] text-white uppercase">
-                WARNING &mdash; ARC WITCH APPROACHING
+                WARNING &mdash; {hud.bossWarningName} APPROACHING
               </div>
             </div>
             <div
@@ -260,7 +297,7 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
         </button>
       </div>
 
-      {/* Exact Center Astrolabe Reticle + Hit Marker + Lance Charge Arc + Barrier Halo */}
+      {/* Exact Center Astrolabe Reticle + Hit Marker + Heavy Charge Arc + Barrier Halo */}
       <div
         className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
         aria-hidden="true"
@@ -279,7 +316,7 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
             />
           )}
 
-          {/* Starlight Lance Charge Progress Ring */}
+          {/* Heavy Spell Charge Progress Ring (Gold for Lance, Flame Orange for Meteor) */}
           {hud.lanceChargeProgress > 0.01 && (
             <>
               <circle
@@ -295,7 +332,7 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
                 cy="40"
                 r="26"
                 fill="none"
-                stroke="#fde047"
+                stroke={isMeteor ? '#fb923c' : '#fde047'}
                 strokeWidth="2.6"
                 strokeDasharray={chargeCirc}
                 strokeDashoffset={chargeDashOffset}
@@ -546,7 +583,7 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
 
       {/* Bottom Center Vital Gauges (HP / MP / ST) + 4-Spell Ability Deck */}
       <div className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[420px] max-w-[94vw] flex flex-col gap-1.5">
-        {hud.gameState === 'PLAYING' && !hud.pointerLocked && (
+        {hud.gameState === 'PLAYING' && !hud.pointerLocked && !isPad && (
           <div className="flex justify-center pointer-events-auto">
             <button
               type="button"
@@ -624,25 +661,35 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
             </span>
           </div>
 
-          {/* 4-Spell Ability Deck */}
+          {/* 4-Spell Ability Deck (Loadout- & Device-Reactive) */}
           <div className="pt-2 mt-0.5 border-t border-slate-600/45 grid grid-cols-4 gap-1.5 text-[10px] tabular-nums">
-            {/* 1. Magic Bolt */}
+            {/* 1. Primary: Magic Bolt or Stardust Spread */}
             <div
               className={`px-2 py-1.5 border flex flex-col justify-between ${
-                boltReady
-                  ? 'border-sky-300/55 text-slate-100'
+                primaryReady
+                  ? isSpread
+                    ? 'border-cyan-300/65 text-slate-100'
+                    : 'border-sky-300/55 text-slate-100'
                   : 'border-slate-700/70 text-slate-500'
               }`}
               style={{ backgroundColor: 'rgba(15, 28, 52, 0.72)' }}
             >
               <div className="flex items-center justify-between">
-                <span className="font-mono font-bold text-sky-300">LMB</span>
+                <span className="font-mono font-bold text-sky-300">
+                  {isPad ? 'RT' : 'LMB'}
+                </span>
                 <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-                  <path d="M2 14 L14 2 M9 2 L14 2 L14 7" />
+                  {isSpread ? (
+                    <path d="M2 14 L14 2 M2 14 L14 8 M2 14 L8 2" />
+                  ) : (
+                    <path d="M2 14 L14 2 M9 2 L14 2 L14 7" />
+                  )}
                 </svg>
               </div>
-              <div className="mt-1 font-semibold tracking-wide truncate">Bolt</div>
-              <div className="text-[9px] text-slate-400">4 MP</div>
+              <div className="mt-1 font-semibold tracking-wide truncate">
+                {isSpread ? 'Spread' : 'Bolt'}
+              </div>
+              <div className="text-[9px] text-slate-400">{primaryMpCost} MP</div>
             </div>
 
             {/* 2. Homing Missiles */}
@@ -655,7 +702,9 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
               style={{ backgroundColor: 'rgba(15, 28, 52, 0.72)' }}
             >
               <div className="flex items-center justify-between">
-                <span className="font-mono font-bold text-violet-300">F/1</span>
+                <span className="font-mono font-bold text-violet-300">
+                  {isPad ? 'X' : 'F/1'}
+                </span>
                 <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
                   <circle cx="8" cy="8" r="5" />
                   <circle cx="8" cy="8" r="1.5" fill="currentColor" />
@@ -665,34 +714,57 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
               <div className="text-[9px] font-mono text-violet-200/90">
                 {hud.homingCooldown > 0.05
                   ? `${hud.homingCooldown.toFixed(1)}s`
-                  : '24 MP'}
+                  : `${MAGIC_CONFIG.HOMING_MP_COST} MP`}
               </div>
             </div>
 
-            {/* 3. Starlight Lance */}
+            {/* 3. Heavy: Starlight Lance or Meteor Flare */}
             <div
               className={`px-2 py-1.5 border flex flex-col justify-between ${
                 hud.lanceChargeProgress > 0
-                  ? 'border-amber-300 text-amber-100'
-                  : lanceReady
-                    ? 'border-amber-300/55 text-slate-100'
+                  ? isMeteor
+                    ? 'border-orange-400 text-orange-100'
+                    : 'border-amber-300 text-amber-100'
+                  : heavyReady
+                    ? isMeteor
+                      ? 'border-orange-300/60 text-slate-100'
+                      : 'border-amber-300/55 text-slate-100'
                     : 'border-slate-700/70 text-slate-500'
               }`}
               style={{ backgroundColor: 'rgba(15, 28, 52, 0.72)' }}
             >
               <div className="flex items-center justify-between">
-                <span className="font-mono font-bold text-amber-300">R/2</span>
+                <span
+                  className={`font-mono font-bold ${
+                    isMeteor ? 'text-orange-300' : 'text-amber-300'
+                  }`}
+                >
+                  {isPad ? 'Y' : 'R/2'}
+                </span>
                 <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-                  <path d="M1 8 L15 8 M11 4 L15 8 L11 12" />
+                  {isMeteor ? (
+                    <>
+                      <circle cx="8" cy="8" r="4" />
+                      <path d="M8 1 L8 3 M8 13 L8 15 M1 8 L3 8 M13 8 L15 8" />
+                    </>
+                  ) : (
+                    <path d="M1 8 L15 8 M11 4 L15 8 L11 12" />
+                  )}
                 </svg>
               </div>
-              <div className="mt-1 font-semibold tracking-wide truncate">Lance</div>
-              <div className="text-[9px] font-mono text-amber-200/90">
+              <div className="mt-1 font-semibold tracking-wide truncate">
+                {isMeteor ? 'Meteor' : 'Lance'}
+              </div>
+              <div
+                className={`text-[9px] font-mono ${
+                  isMeteor ? 'text-orange-200/90' : 'text-amber-200/90'
+                }`}
+              >
                 {hud.lanceChargeProgress > 0
                   ? `${Math.round(hud.lanceChargeProgress * 100)}%`
                   : hud.lanceCooldown > 0.05
                     ? `${hud.lanceCooldown.toFixed(1)}s`
-                    : '38 MP'}
+                    : `${heavyMpCost} MP`}
               </div>
             </div>
 
@@ -708,7 +780,9 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
               style={{ backgroundColor: 'rgba(15, 28, 52, 0.72)' }}
             >
               <div className="flex items-center justify-between">
-                <span className="font-mono font-bold text-cyan-300">RMB</span>
+                <span className="font-mono font-bold text-cyan-300">
+                  {isPad ? 'LT' : 'RMB'}
+                </span>
                 <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
                   <path d="M8 2 L13 4.5 L12 10.5 L8 14 L4 10.5 L3 4.5 Z" />
                 </svg>
@@ -731,23 +805,27 @@ export function HUD({ hud, onPause, onRequestPointerLock }: HUDProps) {
           {/* Compact Maneuver & Lock Strip */}
           <div className="pt-1.5 border-t border-slate-700/60 flex items-center justify-between text-[10px] tracking-wider text-slate-300 tabular-nums">
             <span>
-              [Shift]{' '}
+              [{isPad ? 'L3' : 'Shift'}]{' '}
               <strong className={hud.isBoosting ? 'text-amber-300' : 'text-slate-100'}>
                 {hud.isBoosting ? 'BOOST' : 'Ready'}
               </strong>
             </span>
             <span>
-              [Q/E]{' '}
+              [{isPad ? 'LB/RB' : 'Q/E'}]{' '}
               <strong className={rollReady ? 'text-sky-300' : 'text-amber-300'}>
-                {hud.isRolling
-                  ? 'EVADE'
+                {hud.isInvulnerable
+                  ? isBlink
+                    ? 'BLINK'
+                    : 'EVADE'
                   : hud.rollCooldownRemaining > 0.01
                     ? `${hud.rollCooldownRemaining.toFixed(1)}s`
-                    : 'Roll'}
+                    : isBlink
+                      ? 'Blink'
+                      : 'Roll'}
               </strong>
             </span>
             <span>
-              [Tab]{' '}
+              [{isPad ? 'R3' : 'Tab'}]{' '}
               <strong
                 className={
                   hud.hardLockEnemyId !== null ? 'text-amber-300' : 'text-slate-200'

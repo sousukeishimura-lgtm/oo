@@ -1,4 +1,8 @@
-import { MAGIC_CONFIG, SCORE_CONFIG } from '../config/constants';
+import {
+  MAGIC_CONFIG,
+  SCORE_CONFIG,
+  WARDEN_DEFENSE_CONFIG,
+} from '../config/constants';
 import type { RankGrade, ResultSummary } from '../types/game';
 
 export type BarrierHitOutcome = 'EVADED' | 'JUST_GUARD' | 'GUARDED' | 'HIT';
@@ -35,6 +39,105 @@ export function evaluateIncomingHit(
   }
 
   return { outcome: 'HIT', finalDamage: rawDamage };
+}
+
+/**
+ * Computes linear distance-falloff explosion damage (used by Meteor Flare).
+ * Returns 0 outside maxRadius, maxDamage at dist <= 0, linear falloff to minDamage at maxRadius.
+ */
+export function computeSplashDamage(
+  dist: number,
+  maxRadius: number,
+  maxDamage: number,
+  minDamage: number,
+): number {
+  if (!Number.isFinite(dist) || !Number.isFinite(maxRadius) || maxRadius <= 0) {
+    return 0;
+  }
+  if (dist > maxRadius) return 0;
+  const clampedDist = Math.max(0, dist);
+  const t = clampedDist / maxRadius;
+  return Math.round(maxDamage - t * (maxDamage - minDamage));
+}
+
+export interface WardenDefenseInput {
+  rawDamage: number;
+  shieldHp: number;
+  /** dot(wardenForward, dirFromWardenToHitSource). >= cos(70deg) means front 140deg shield arc. */
+  frontDot: number;
+  /** True for Starlight Lance, Just Guard reflection, and Meteor Flare. */
+  isPiercing: boolean;
+}
+
+export interface WardenDefenseResult {
+  hpDamage: number;
+  shieldDamage: number;
+  shieldBlocked: boolean;
+  shieldBroken: boolean;
+  stunSec: number;
+}
+
+const WARDEN_FRONT_COS_THRESHOLD = Math.cos(
+  (WARDEN_DEFENSE_CONFIG.FRONT_HALF_ANGLE_DEG * Math.PI) / 180,
+);
+
+/**
+ * Evaluates Aegis Warden frontal 140-degree magic shield defense.
+ * - Normal shots from front arc while shieldHp > 0 take 75% HP reduction and chip shieldHp.
+ * - Piercing attacks (Starlight Lance, Just Guard Reflection, Meteor) shatter the shield immediately & stun.
+ * - Flanking from outside the front 140-degree cone deals full unmitigated HP damage.
+ */
+export function evaluateWardenDefense(
+  input: WardenDefenseInput,
+): WardenDefenseResult {
+  const { rawDamage, shieldHp, frontDot, isPiercing } = input;
+  if (shieldHp <= 0) {
+    return {
+      hpDamage: rawDamage,
+      shieldDamage: 0,
+      shieldBlocked: false,
+      shieldBroken: false,
+      stunSec: 0,
+    };
+  }
+
+  const isFrontArc = frontDot >= WARDEN_FRONT_COS_THRESHOLD;
+
+  if (isPiercing) {
+    return {
+      hpDamage: rawDamage,
+      shieldDamage: shieldHp,
+      shieldBlocked: false,
+      shieldBroken: true,
+      stunSec: WARDEN_DEFENSE_CONFIG.SHIELD_BREAK_STUN_SEC,
+    };
+  }
+
+  if (!isFrontArc) {
+    // Flanked from side/behind: bypasses frontal shield for full damage
+    return {
+      hpDamage: rawDamage,
+      shieldDamage: 0,
+      shieldBlocked: false,
+      shieldBroken: false,
+      stunSec: 0,
+    };
+  }
+
+  const hpDamage = Math.max(
+    1,
+    Math.round(rawDamage * (1 - WARDEN_DEFENSE_CONFIG.FRONT_DAMAGE_REDUCTION)),
+  );
+  const shieldDamage = Math.min(shieldHp, rawDamage);
+  const broken = shieldHp - rawDamage <= 0;
+
+  return {
+    hpDamage,
+    shieldDamage,
+    shieldBlocked: !broken,
+    shieldBroken: broken,
+    stunSec: broken ? WARDEN_DEFENSE_CONFIG.SHIELD_BREAK_STUN_SEC : 0,
+  };
 }
 
 /**
